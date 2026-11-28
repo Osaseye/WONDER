@@ -1,0 +1,22 @@
+{
+  "name": "@wonder/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@wonder/types": "*",
+    "@wonder/config": "*",
+    "dotenv": "^16.4.7",
+    "fastify": "^5.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.0.0"
+  }
+}
+

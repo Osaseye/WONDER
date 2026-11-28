@@ -1,0 +1,19 @@
+{
+  "name": "wonder-monorepo",
+  "private": true,
+  "description": "WONDER - AI Studio Monorepo (Voice, Visual, Create)",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace=apps/web",
+    "dev:api": "npm run dev --workspace=apps/api",
+    "build:web": "npm run build --workspace=apps/web",
+    "build": "npm run build --workspaces"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}
+

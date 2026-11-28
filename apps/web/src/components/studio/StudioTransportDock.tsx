@@ -1,0 +1,218 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Play,
+  Pause,
+  Rewind,
+  FastForward,
+  DownloadSimple,
+  ShieldCheck,
+  X,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
+import type { StudioRender } from '@/data/studioVoices';
+
+interface StudioTransportDockProps {
+  render: StudioRender;
+  isPlaying: boolean;
+  onPlay: () => void;
+  onPause: () => void;
+  onClose: () => void;
+}
+
+export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
+  render,
+  isPlaying,
+  onPlay,
+  onPause,
+  onClose,
+}) => {
+  const [currentTime, setCurrentTime] = useState(0);
+  const onPauseRef = useRef(onPause);
+
+  useEffect(() => {
+    onPauseRef.current = onPause;
+  }, [onPause]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let rafId = 0;
+    let last = performance.now();
+
+    const tick = (now: number) => {
+      const dt = (now - last) * 0.001;
+      last = now;
+
+      setCurrentTime((prev) => {
+        const next = prev + dt;
+        if (next >= render.durationSec) {
+          return render.durationSec;
+        }
+        return next;
+      });
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying, render.durationSec]);
+
+  // Cleanly stop playback when reaching the end (never inside a setState updater)
+  useEffect(() => {
+    if (isPlaying && currentTime >= render.durationSec) {
+      onPauseRef.current();
+    }
+  }, [isPlaying, currentTime, render.durationSec]);
+
+  const progress =
+    render.durationSec > 0 ? Math.min(100, (currentTime / render.durationSec) * 100) : 0;
+
+  const fmtTime = (s: number) => `00:${String(Math.floor(s)).padStart(2, '0')}`;
+
+  const handleTogglePlay = () => {
+    if (isPlaying) {
+      onPause();
+    } else {
+      if (currentTime >= render.durationSec - 0.1) {
+        setCurrentTime(0);
+      }
+      onPlay();
+    }
+  };
+
+  const handleSkipBack = () => {
+    setCurrentTime((prev) => Math.max(0, prev - 5));
+  };
+
+  const handleSkipForward = () => {
+    setCurrentTime((prev) => Math.min(render.durationSec, prev + 5));
+  };
+
+  return (
+    <div className="relative shrink-0 bg-white border-t border-line">
+      {/* Mobile Progress Hairline along top edge */}
+      <div className="md:hidden absolute top-0 inset-x-0 h-[2px] bg-line">
+        <div
+          className="h-full bg-ink transition-[width] duration-75"
+          style={{ width: `${progress}%` }}
+        />
+      </div>
+
+      <div className="max-w-5xl mx-auto h-16 px-4 sm:px-8 flex items-center justify-between gap-3 sm:gap-5">
+        {/* Left: Rewind + Play/Pause + Forward + Track Info */}
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={handleSkipBack}
+            aria-label="Rewind 5 seconds"
+            title="Back 5s"
+            className="w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
+          >
+            <Rewind weight="fill" className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-label={isPlaying ? 'Pause audio' : 'Play audio'}
+            className="w-9 h-9 rounded-full bg-ink hover:bg-accent-hover text-white flex items-center justify-center shrink-0 transition-colors tactile-press"
+          >
+            {isPlaying ? (
+              <Pause weight="fill" className="w-3.5 h-3.5" />
+            ) : (
+              <Play weight="fill" className="w-3.5 h-3.5 ml-0.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSkipForward}
+            aria-label="Forward 5 seconds"
+            title="Forward 5s"
+            className="w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
+          >
+            <FastForward weight="fill" className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="min-w-0 pl-1">
+            <div className="text-xs sm:text-sm font-semibold text-ink truncate max-w-[120px] sm:max-w-[180px]">
+              {render.title}
+            </div>
+            <div className="text-[11px] text-ink-muted truncate">
+              {render.voiceName} · {render.format}
+            </div>
+          </div>
+        </div>
+
+        {/* Center: Interactive Waveform Scrubber (Desktop / Tablet) */}
+        <div className="hidden md:flex flex-1 items-center gap-3.5 max-w-md">
+          <span className="font-mono text-[11px] text-ink-muted tabular-nums w-9 text-right">
+            {fmtTime(currentTime)}
+          </span>
+
+          <div
+            className="flex-1 h-8 flex items-center gap-1 cursor-pointer select-none"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              setCurrentTime(pct * render.durationSec);
+            }}
+            title="Click to seek"
+          >
+            {render.bars.map((height, idx) => {
+              const barPct = ((idx + 1) / render.bars.length) * 100;
+              const passed = barPct <= progress;
+              return (
+                <span
+                  key={idx}
+                  className={`flex-1 rounded-full transition-colors ${
+                    passed ? 'bg-ink' : 'bg-line-strong'
+                  }`}
+                  style={{ height: `${Math.max(20, Math.round(height * 0.8))}%` }}
+                />
+              );
+            })}
+          </div>
+
+          <span className="font-mono text-[11px] text-ink-muted tabular-nums w-9">
+            {fmtTime(render.durationSec)}
+          </span>
+        </div>
+
+        {/* Right: Provenance + Export + Close */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <span className="hidden lg:inline-flex items-center gap-1 font-mono text-[11px] text-ink-secondary">
+            <ShieldCheck weight="fill" className="w-3.5 h-3.5 text-ink" />
+            AudioSeal
+          </span>
+
+          <button
+            type="button"
+            data-wonder-target="export-btn"
+            onClick={() =>
+              toast.success('Export ready', {
+                description: `Downloading ${render.title} (${render.format}).`,
+              })
+            }
+            aria-label="Export audio"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-canvas-recessed border border-line-strong text-xs font-semibold text-ink transition-colors tactile-press"
+          >
+            <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Export</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close audio player"
+            title="Close player"
+            className="w-8 h-8 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed flex items-center justify-center transition-colors"
+          >
+            <X weight="bold" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

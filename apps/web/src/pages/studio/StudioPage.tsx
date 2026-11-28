@@ -1,0 +1,861 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  CaretDown,
+  SlidersHorizontal,
+  Sparkle,
+  Microphone,
+  Stop,
+  UploadSimple,
+  ShieldCheck,
+  Check,
+  Stack,
+  X,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
+import { BrandLogo } from '@/components/common/BrandLogo';
+import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
+import { StudioLibraryDrawer } from '@/components/studio/StudioLibraryDrawer';
+import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
+import { StudioAssistant } from '@/components/studio/StudioAssistant';
+import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
+import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
+import {
+  INITIAL_RENDERS,
+  STARTER_VOICES,
+  loadOnboardingProfile,
+  type StudioRender,
+  type StudioVoice,
+} from '@/data/studioVoices';
+
+type EngineTab = 'voice' | 'visual' | 'create';
+type VoiceMode = 'tts' | 'clone' | 'convert';
+type OpenSheet = 'none' | 'voice' | 'settings';
+
+const SAMPLE_SCRIPTS = [
+  'Welcome to WONDER. Transform the way you sound, look, and create with studio-grade AI built for modern storytellers.',
+  'Good morning Lagos. Today we explore how independent creators are building global studios straight from their desk.',
+  'Every vocal master rendered inside Voice Studio carries an imperceptible AudioSeal provenance signature.',
+];
+
+export const StudioPage: React.FC = () => {
+  const profile = useMemo(() => loadOnboardingProfile(), []);
+
+  const [engine, setEngine] = useState<EngineTab>('voice');
+  const [mobileEngineOpen, setMobileEngineOpen] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>('tts');
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [openSheet, setOpenSheet] = useState<OpenSheet>('none');
+  const [dockVisible, setDockVisible] = useState(true);
+
+  // Voices & delivery controls
+  const [voices, setVoices] = useState<StudioVoice[]>(() => {
+    const preferred = profile.languages ?? [];
+    if (preferred.length === 0) return STARTER_VOICES;
+    return [...STARTER_VOICES].sort((a, b) => {
+      const aMatch = preferred.includes(a.accent) ? 0 : 1;
+      const bMatch = preferred.includes(b.accent) ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  });
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string>(voices[0]?.id ?? 'tunde-ng');
+  const [speed, setSpeed] = useState(1.0);
+  const [stability, setStability] = useState(75);
+  const [expressiveness, setExpressiveness] = useState(65);
+  const [format, setFormat] = useState<'WAV 48kHz' | 'MP3 320k'>('WAV 48kHz');
+
+  // TTS state
+  const [script, setScript] = useState(SAMPLE_SCRIPTS[0]);
+  const [generating, setGenerating] = useState(false);
+
+  // Clone state
+  const [cloneName, setCloneName] = useState('');
+  const [cloneRecording, setCloneRecording] = useState(false);
+  const [cloneSeconds, setCloneSeconds] = useState(0);
+  const [cloneReady, setCloneReady] = useState(false);
+  const [cloneFile, setCloneFile] = useState<string | null>(null);
+  const cloneInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Convert state
+  const [convertFile, setConvertFile] = useState<string | null>(null);
+  const convertInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Renders & transport
+  const [renders, setRenders] = useState<StudioRender[]>(INITIAL_RENDERS);
+  const [activeRenderId, setActiveRenderId] = useState<string>(INITIAL_RENDERS[0].id);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [charsUsed, setCharsUsed] = useState(2400);
+
+  const selectedVoice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
+  const activeRender = renders.find((r) => r.id === activeRenderId) ?? renders[0];
+  const estDurationSec = Math.max(1, Math.round(script.trim().length / 13));
+
+  useEffect(() => {
+    if (!cloneRecording) return;
+    const id = window.setInterval(() => {
+      setCloneSeconds((prev) => {
+        if (prev >= 10) {
+          setCloneRecording(false);
+          setCloneReady(true);
+          return 10;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cloneRecording]);
+
+  const handleGenerateTts = () => {
+    const trimmed = script.trim();
+    if (!trimmed) {
+      toast('Script is empty', {
+        description: 'Write or paste text before generating audio.',
+      });
+      return;
+    }
+
+    setOpenSheet('none');
+    setGenerating(true);
+    window.setTimeout(() => {
+      const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
+      const newRender: StudioRender = {
+        id: `render-${Date.now()}`,
+        title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
+        voiceName: selectedVoice.name,
+        mode: 'TTS',
+        durationSec: duration,
+        format,
+        createdAt: 'Just now',
+        bars: Array.from({ length: 24 }, (_, idx) =>
+          Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
+        ),
+      };
+      setRenders((prev) => [newRender, ...prev]);
+      setActiveRenderId(newRender.id);
+      setCharsUsed((prev) => prev + trimmed.length);
+      setGenerating(false);
+      setDockVisible(true);
+      setIsPlaying(true);
+      toast.success('Voice rendered', {
+        description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
+      });
+    }, 600);
+  };
+
+  const handleSaveClone = () => {
+    const name = cloneName.trim();
+    if (!name) {
+      toast('Name your voice profile', {
+        description: 'Enter a short name before saving.',
+      });
+      return;
+    }
+    if (!cloneReady && !cloneFile) {
+      toast('Add a reference sample', {
+        description: 'Record a 10-second sample or upload an audio clip first.',
+      });
+      return;
+    }
+
+    const newVoice: StudioVoice = {
+      id: `custom-${Date.now()}`,
+      name,
+      accent: profile.languages?.[0] ?? 'Custom',
+      style: 'Consent-Verified Clone',
+      isCustom: true,
+    };
+    setVoices((prev) => [newVoice, ...prev]);
+    setSelectedVoiceId(newVoice.id);
+    setCloneName('');
+    setCloneReady(false);
+    setCloneFile(null);
+    setCloneSeconds(0);
+    setVoiceMode('tts');
+    toast.success('Voice profile created', {
+      description: `${name} is now active in Voice Studio.`,
+    });
+  };
+
+  const handleConvertVoice = () => {
+    if (!convertFile) {
+      toast('Select a source recording', {
+        description: 'Upload a vocal take to convert.',
+      });
+      return;
+    }
+
+    setOpenSheet('none');
+    setGenerating(true);
+    window.setTimeout(() => {
+      const newRender: StudioRender = {
+        id: `convert-${Date.now()}`,
+        title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
+        voiceName: selectedVoice.name,
+        mode: 'Convert',
+        durationSec: 16,
+        format,
+        createdAt: 'Just now',
+        bars: Array.from({ length: 24 }, (_, idx) =>
+          Math.round(32 + ((idx * 29 + 19) % 60))
+        ),
+      };
+      setRenders((prev) => [newRender, ...prev]);
+      setActiveRenderId(newRender.id);
+      setGenerating(false);
+      setDockVisible(true);
+      setIsPlaying(true);
+      toast.success('Voice converted', {
+        description: `Transferred to ${selectedVoice.name} (${format}).`,
+      });
+    }, 600);
+  };
+
+  const handleUpgrade = () => {
+    toast('Creator Plan · ₦15,000/month', {
+      description: 'Priority GPU queue, unlimited cloning, and Phase 3 early access.',
+    });
+  };
+
+  const engineLabels: Record<EngineTab, string> = {
+    voice: 'Voice',
+    visual: 'Visual',
+    create: 'Create',
+  };
+
+  return (
+    <div className="relative h-[100dvh] w-full bg-white text-ink font-display flex flex-col overflow-hidden">
+      <PrismScatterLayer count={12} seed={193} />
+
+      {/* Top Minimal Studio Bar (Zero Sidebars) */}
+      <header className="relative z-20 h-16 shrink-0 max-w-5xl w-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-4">
+        <Link
+          to="/"
+          aria-label="WONDER Home"
+          className="inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-full py-1"
+        >
+          <BrandLogo size="sm" />
+        </Link>
+
+        {/* Desktop Centered Floating Engine Switcher */}
+        <nav
+          aria-label="Studio engines"
+          className="hidden md:inline-flex items-center gap-1 p-1 rounded-full bg-white/90 backdrop-blur-md border border-black/[0.08] shadow-pill"
+        >
+          {(
+            [
+              { id: 'voice', label: 'Voice', tag: 'Live' },
+              { id: 'visual', label: 'Visual', tag: 'P3' },
+              { id: 'create', label: 'Create', tag: 'P4' },
+            ] as const
+          ).map((item) => {
+            const active = engine === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setEngine(item.id);
+                  setOpenSheet('none');
+                }}
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                  active
+                    ? 'bg-ink text-white'
+                    : 'text-ink-secondary hover:text-ink hover:bg-black/[0.04]'
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.id !== 'voice' && (
+                  <span
+                    className={`font-mono text-[10px] ${
+                      active ? 'text-white/70' : 'text-ink-muted'
+                    }`}
+                  >
+                    {item.tag}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Controls (Mobile Engine Pill + Library + Plan) */}
+        <div className="flex items-center gap-2">
+          {/* Mobile Engine Selector Pill */}
+          <div className="relative md:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileEngineOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong text-xs font-semibold text-ink bg-white"
+            >
+              <span>{engineLabels[engine]}</span>
+              <CaretDown weight="bold" className="w-3 h-3 text-ink-muted" />
+            </button>
+
+            {mobileEngineOpen && (
+              <div className="absolute right-0 top-full mt-2 w-40 p-1.5 rounded-2xl bg-white border border-black/[0.08] shadow-studio-lg z-40">
+                {(['voice', 'visual', 'create'] as const).map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => {
+                      setEngine(item);
+                      setMobileEngineOpen(false);
+                    }}
+                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between ${
+                      engine === item
+                        ? 'bg-ink text-white'
+                        : 'text-ink-secondary hover:bg-canvas-recessed hover:text-ink'
+                    }`}
+                  >
+                    <span>{engineLabels[item]} Studio</span>
+                    {item !== 'voice' && (
+                      <span className="font-mono text-[10px] opacity-70">
+                        {item === 'visual' ? 'P3' : 'P4'}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-wonder-target="library-btn"
+            onClick={() => setLibraryOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors"
+          >
+            <Stack weight="bold" className="w-3.5 h-3.5" />
+            <span>Library</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleUpgrade}
+            className="hidden sm:inline-flex items-center px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-xs font-semibold text-ink transition-colors"
+          >
+            Starter · ₦0
+          </button>
+        </div>
+      </header>
+
+      {/* Wide Open Center Creation Stage */}
+      <main className="relative z-10 flex-1 min-h-0 max-w-3xl w-full mx-auto px-5 sm:px-8 pt-4 pb-6 flex flex-col overflow-hidden">
+        {engine === 'voice' && (
+          <>
+            {/* Clean Mode Tabs */}
+            <div className="flex items-center justify-between gap-4 pb-5 border-b border-line shrink-0">
+              <div
+                role="tablist"
+                aria-label="Voice Studio modes"
+                className="inline-flex items-center gap-1"
+              >
+                {(
+                  [
+                    { id: 'tts', label: 'Text-to-Speech', short: 'TTS' },
+                    { id: 'clone', label: 'Voice Cloning', short: 'Clone' },
+                    { id: 'convert', label: 'Voice Conversion', short: 'Convert' },
+                  ] as const
+                ).map((tab) => {
+                  const active = voiceMode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-wonder-target={`tab-${tab.id}`}
+                      onClick={() => {
+                        setVoiceMode(tab.id);
+                        setOpenSheet('none');
+                      }}
+                      className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-ink text-white'
+                          : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
+                      }`}
+                    >
+                      <span className="sm:hidden">{tab.short}</span>
+                      <span className="hidden sm:inline">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {voiceMode === 'tts' && (
+                <div className="hidden sm:flex items-center gap-3 text-xs font-mono text-ink-muted">
+                  {SAMPLE_SCRIPTS.map((sample, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setScript(sample)}
+                      className="hover:text-ink transition-colors"
+                    >
+                      Sample 0{idx + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* MODE 1: TEXT-TO-SPEECH */}
+            {voiceMode === 'tts' && (
+              <div className="flex-1 min-h-0 flex flex-col justify-between pt-6">
+                <textarea
+                  data-wonder-target="script-canvas"
+                  value={script}
+                  onChange={(e) => setScript(e.target.value)}
+                  placeholder="Write or paste your script directly on the canvas..."
+                  aria-label="Script text"
+                  className="flex-1 w-full resize-none bg-transparent text-ink text-lg sm:text-2xl leading-relaxed tracking-[-0.015em] placeholder:text-ink-muted/50 focus:outline-none"
+                />
+
+                {/* Inline Studio Control Bar (Desktop popovers / Mobile bottom sheets) */}
+                <div className="relative pt-4 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* Voice Picker Pill */}
+                    <button
+                      type="button"
+                      data-wonder-target="voice-picker"
+                      onClick={() =>
+                        setOpenSheet((prev) => (prev === 'voice' ? 'none' : 'voice'))
+                      }
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs sm:text-sm font-medium transition-colors ${
+                        openSheet === 'voice'
+                          ? 'border-ink bg-canvas-recessed text-ink'
+                          : 'border-line-strong hover:border-ink bg-white text-ink'
+                      }`}
+                    >
+                      <span className="font-semibold">{selectedVoice.name}</span>
+                      <span className="text-ink-muted hidden sm:inline">
+                        · {selectedVoice.accent}
+                      </span>
+                      <CaretDown weight="bold" className="w-3 h-3 text-ink-muted" />
+                    </button>
+
+                    {/* Settings Pill */}
+                    <button
+                      type="button"
+                      data-wonder-target="delivery-controls"
+                      onClick={() =>
+                        setOpenSheet((prev) => (prev === 'settings' ? 'none' : 'settings'))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs sm:text-sm font-medium transition-colors ${
+                        openSheet === 'settings'
+                          ? 'border-ink bg-canvas-recessed text-ink'
+                          : 'border-line-strong hover:border-ink bg-white text-ink'
+                      }`}
+                    >
+                      <SlidersHorizontal weight="bold" className="w-3.5 h-3.5" />
+                      <span>Controls</span>
+                    </button>
+
+                    <span className="hidden md:inline-block font-mono text-[11px] text-ink-muted pl-2 tabular-nums">
+                      {script.length} chars · ~{estDurationSec}s
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-wonder-target="generate-btn"
+                    disabled={generating}
+                    onClick={handleGenerateTts}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
+                  >
+                    <Sparkle weight="fill" className="w-4 h-4" />
+                    <span>{generating ? 'Rendering...' : 'Generate'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* MODE 2: VOICE CLONING */}
+            {voiceMode === 'clone' && (
+              <div className="flex-1 flex flex-col justify-center max-w-lg mx-auto w-full space-y-5">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted mb-1.5">
+                    <ShieldCheck weight="fill" className="w-3.5 h-3.5 text-ink" />
+                    <span>Consent Verified</span>
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-ink mb-1">
+                    Clone a voice profile.
+                  </h2>
+                  <p className="text-sm text-ink-secondary">
+                    Record a 10-second reference clip or upload clean studio audio.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="clone-name" className="block text-xs font-medium text-ink">
+                    Voice name
+                  </label>
+                  <input
+                    id="clone-name"
+                    type="text"
+                    value={cloneName}
+                    onChange={(e) => setCloneName(e.target.value)}
+                    placeholder="e.g., My Podcast Voice"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-line-strong text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:border-ink focus:ring-1 focus:ring-ink"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (cloneRecording) {
+                        setCloneRecording(false);
+                        if (cloneSeconds >= 2) setCloneReady(true);
+                      } else {
+                        setCloneFile(null);
+                        setCloneReady(false);
+                        setCloneSeconds(0);
+                        setCloneRecording(true);
+                      }
+                    }}
+                    className={`flex-1 py-2.5 px-4 rounded-full text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 ${
+                      cloneRecording
+                        ? 'bg-ink text-white'
+                        : 'bg-white hover:bg-canvas-recessed text-ink border border-line-strong'
+                    }`}
+                  >
+                    {cloneRecording ? (
+                      <>
+                        <Stop weight="fill" className="w-4 h-4" />
+                        <span className="font-mono tabular-nums">
+                          00:{String(cloneSeconds).padStart(2, '0')} / 00:10
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Microphone weight="bold" className="w-4 h-4" />
+                        <span>{cloneReady ? 'Re-record 10s' : 'Record 10s sample'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <input
+                    ref={cloneInputRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setCloneRecording(false);
+                        setCloneReady(false);
+                        setCloneFile(f.name);
+                      }
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => cloneInputRef.current?.click()}
+                    className="py-2.5 px-4 rounded-full bg-white hover:bg-canvas-recessed text-ink border border-line-strong text-sm font-medium transition-colors tactile-press flex items-center justify-center gap-2"
+                  >
+                    <UploadSimple weight="bold" className="w-4 h-4" />
+                    <span>Upload audio</span>
+                  </button>
+                </div>
+
+                {(cloneReady || cloneFile) && (
+                  <div className="py-2.5 border-y border-line flex items-center justify-between text-xs">
+                    <span className="inline-flex items-center gap-2 font-medium text-ink">
+                      <Check weight="bold" className="w-3.5 h-3.5" />
+                      {cloneFile ? `Uploaded: ${cloneFile}` : `Captured ${cloneSeconds}s sample`}
+                    </span>
+                    <span className="font-mono text-ink-muted">READY</span>
+                  </div>
+                )}
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleSaveClone}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors tactile-press"
+                  >
+                    Save Voice Profile
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* MODE 3: VOICE CONVERSION */}
+            {voiceMode === 'convert' && (
+              <div className="flex-1 flex flex-col justify-center max-w-lg mx-auto w-full space-y-5">
+                <div>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-ink mb-1">
+                    Convert a vocal take.
+                  </h2>
+                  <p className="text-sm text-ink-secondary">
+                    Upload a recording and transfer it into your chosen voice while keeping exact timing and emotion.
+                  </p>
+                </div>
+
+                <input
+                  ref={convertInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) setConvertFile(f.name);
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => convertInputRef.current?.click()}
+                  className="w-full py-9 px-6 rounded-2xl border border-dashed border-line-strong hover:border-ink bg-white transition-colors flex flex-col items-center justify-center gap-1.5 text-center"
+                >
+                  <UploadSimple weight="bold" className="w-5 h-5 text-ink" />
+                  <span className="text-sm font-semibold text-ink">
+                    {convertFile ? convertFile : 'Drop or choose a vocal recording'}
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    WAV, MP3, or M4A
+                  </span>
+                </button>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenSheet((prev) => (prev === 'voice' ? 'none' : 'voice'))
+                    }
+                    className="inline-flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink text-xs sm:text-sm font-medium text-ink bg-white"
+                  >
+                    <span className="text-ink-muted">Target:</span>
+                    <span className="font-semibold">{selectedVoice.name}</span>
+                    <CaretDown weight="bold" className="w-3 h-3 text-ink-muted" />
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={generating}
+                    onClick={handleConvertVoice}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
+                  >
+                    {generating ? 'Converting...' : 'Convert Voice'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* VISUAL STUDIO (LIVE UI) */}
+        {engine === 'visual' && <VisualStudioWorkspace />}
+
+        {/* CREATE STUDIO (LIVE TIMELINE UI) */}
+        {engine === 'create' && (
+          <CreateStudioWorkspace voiceRenders={renders} />
+        )}
+      </main>
+
+      {/* Responsive Popover / Mobile Bottom Sheet for Voice & Delivery Controls */}
+      {openSheet !== 'none' && (
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
+          <button
+            type="button"
+            aria-label="Close panel"
+            onClick={() => setOpenSheet('none')}
+            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
+          />
+
+          <div className="relative z-10 w-full sm:max-w-sm bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-ink">
+                {openSheet === 'voice' ? 'Select Voice' : 'Delivery Controls'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOpenSheet('none')}
+                aria-label="Close"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed"
+              >
+                <X weight="bold" className="w-4 h-4" />
+              </button>
+            </div>
+
+            {openSheet === 'voice' ? (
+              <div className="space-y-2 max-h-[65vh] overflow-y-auto no-scrollbar">
+                {voices.map((voice) => {
+                  const active = voice.id === selectedVoiceId;
+                  return (
+                    <button
+                      key={voice.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVoiceId(voice.id);
+                        setOpenSheet('none');
+                      }}
+                      className={`w-full text-left px-4 py-3 rounded-2xl border transition-colors flex items-center justify-between ${
+                        active
+                          ? 'bg-ink text-white border-ink'
+                          : 'bg-white text-ink border-line hover:border-ink'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-sm font-semibold">{voice.name}</div>
+                        <div
+                          className={`text-xs mt-0.5 ${
+                            active ? 'text-white/75' : 'text-ink-secondary'
+                          }`}
+                        >
+                          {voice.accent} · {voice.style}
+                        </div>
+                      </div>
+                      {active && <Check weight="bold" className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="sheet-speed" className="font-medium text-ink">
+                      Speed
+                    </label>
+                    <span className="font-mono text-ink-secondary tabular-nums">
+                      {speed.toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    id="sheet-speed"
+                    type="range"
+                    min={0.8}
+                    max={1.25}
+                    step={0.05}
+                    value={speed}
+                    onChange={(e) => setSpeed(Number(e.target.value))}
+                    className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="sheet-stability" className="font-medium text-ink">
+                      Stability
+                    </label>
+                    <span className="font-mono text-ink-secondary tabular-nums">
+                      {stability}%
+                    </span>
+                  </div>
+                  <input
+                    id="sheet-stability"
+                    type="range"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={stability}
+                    onChange={(e) => setStability(Number(e.target.value))}
+                    className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="sheet-expressiveness" className="font-medium text-ink">
+                      Expressiveness
+                    </label>
+                    <span className="font-mono text-ink-secondary tabular-nums">
+                      {expressiveness}%
+                    </span>
+                  </div>
+                  <input
+                    id="sheet-expressiveness"
+                    type="range"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={expressiveness}
+                    onChange={(e) => setExpressiveness(Number(e.target.value))}
+                    className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-3 border-t border-line">
+                  <span className="block font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
+                    Export Format
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['WAV 48kHz', 'MP3 320k'] as const).map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setFormat(item)}
+                        className={`py-2 px-3 rounded-full text-xs font-mono font-medium border transition-colors ${
+                          format === item
+                            ? 'bg-ink text-white border-ink'
+                            : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Slide-Over Library Drawer */}
+      <StudioLibraryDrawer
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        voices={voices}
+        selectedVoiceId={selectedVoiceId}
+        onSelectVoice={setSelectedVoiceId}
+        onStartNewClone={() => {
+          setEngine('voice');
+          setVoiceMode('clone');
+        }}
+        renders={renders}
+        activeRenderId={activeRenderId}
+        onPlayRender={(id) => {
+          setActiveRenderId(id);
+          setDockVisible(true);
+          setIsPlaying(true);
+          setLibraryOpen(false);
+        }}
+        roleLabel={profile.role ?? 'Creator'}
+        charsUsed={charsUsed}
+        charsLimit={10000}
+        onUpgradeClick={handleUpgrade}
+      />
+
+      {/* Spatial Real-Time WONDER AI Guide */}
+      <StudioAssistant
+        onSelectVoiceTab={(mode) => {
+          setEngine('voice');
+          setVoiceMode(mode);
+          setOpenSheet('none');
+        }}
+        onSelectVisual={() => {
+          setEngine('visual');
+          setOpenSheet('none');
+        }}
+      />
+
+      {/* Bottom Transport Dock (Dismissible) */}
+      {dockVisible && (
+        <StudioTransportDock
+          key={activeRender.id}
+          render={activeRender}
+          isPlaying={isPlaying}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onClose={() => {
+            setIsPlaying(false);
+            setDockVisible(false);
+          }}
+        />
+      )}
+    </div>
+  );
+};
