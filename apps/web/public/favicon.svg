@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#FFFFFF"/>
+  <defs>
+    <linearGradient id="wl" x1="8" y1="18" x2="31" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF9E6D"/>
+      <stop offset="52%" stop-color="#FF52C3"/>
+      <stop offset="100%" stop-color="#9B5CFF"/>
+    </linearGradient>
+    <linearGradient id="wr" x1="33" y1="54" x2="56" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6A5CFF"/>
+      <stop offset="58%" stop-color="#72A8FF"/>
+      <stop offset="100%" stop-color="#63E6FF"/>
+    </linearGradient>
+    <linearGradient id="ws" x1="25" y1="6" x2="39" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6BC9"/>
+      <stop offset="100%" stop-color="#FFB076"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 7.5C32.65 13.2 34.8 15.35 40.5 16C34.8 16.65 32.65 18.8 32 24.5C31.35 18.8 29.2 16.65 23.5 16C29.2 15.35 31.35 13.2 32 7.5Z" fill="url(#ws)"/>
+  <path d="M9 23.5H20.8L30.2 42L24.8 51.5L9 23.5Z" fill="url(#wl)"/>
+  <path d="M55 23.5H43.2L33.8 42L39.2 51.5L55 23.5Z" fill="url(#wr)"/>
+</svg>
