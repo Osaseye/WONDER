@@ -100,14 +100,14 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
       </div>
 
       <div className="max-w-5xl mx-auto h-16 px-4 sm:px-8 flex items-center justify-between gap-3 sm:gap-5">
-        {/* Left: Rewind + Play/Pause + Forward + Track Info */}
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+        {/* Left: Rewind (sm+) + Play/Pause + Forward (sm+) + Track Info */}
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 sm:flex-initial">
           <button
             type="button"
             onClick={handleSkipBack}
             aria-label="Rewind 5 seconds"
             title="Back 5s"
-            className="w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
+            className="hidden sm:flex w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed items-center justify-center shrink-0 transition-colors"
           >
             <Rewind weight="fill" className="w-3.5 h-3.5" />
           </button>
@@ -130,17 +130,17 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
             onClick={handleSkipForward}
             aria-label="Forward 5 seconds"
             title="Forward 5s"
-            className="w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
+            className="hidden sm:flex w-8 h-8 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed items-center justify-center shrink-0 transition-colors"
           >
             <FastForward weight="fill" className="w-3.5 h-3.5" />
           </button>
 
-          <div className="min-w-0 pl-1">
-            <div className="text-xs sm:text-sm font-semibold text-ink truncate max-w-[120px] sm:max-w-[180px]">
+          <div className="min-w-0 flex-1 pl-0.5 sm:pl-1">
+            <div className="text-xs sm:text-sm font-semibold text-ink truncate sm:max-w-[180px]">
               {render.title}
             </div>
             <div className="text-[11px] text-ink-muted truncate">
-              {render.voiceName} · {render.format}
+              {render.voiceName} · {fmtTime(currentTime)} / {fmtTime(render.durationSec)}
             </div>
           </div>
         </div>

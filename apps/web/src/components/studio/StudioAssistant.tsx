@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Sparkle, X, ArrowUp, NavigationArrow } from '@phosphor-icons/react';
 
@@ -18,44 +18,182 @@ interface ActiveSpotlight {
 interface StudioAssistantProps {
   onSelectVoiceTab: (mode: 'tts' | 'clone' | 'convert') => void;
   onSelectVisual: () => void;
+  onSelectCreate: () => void;
+  promptOpen: boolean;
+  onPromptOpenChange: (open: boolean) => void;
 }
 
 const QUICK_ASKS = [
-  { label: 'Clone my voice', query: 'How do I clone my voice?' },
-  { label: 'Put face in video', query: 'How do I put a face image into a video?' },
-  { label: 'Upload talking video', query: 'Where do I upload the original video?' },
-  { label: 'Export audio', query: 'How do I export my audio?' },
+  { label: 'Upload video / audio', query: 'How do I upload audio or video from my computer?' },
+  { label: 'Split & merge audio', query: 'How do I split and merge audio on the curved ribbon?' },
+  { label: 'AI Mouth-Sync', query: 'How do I sync voiceover to mouth movement?' },
+  { label: 'Swap face or body', query: 'How do I put a face image into a video?' },
 ] as const;
+
+function getInitialPos() {
+  if (typeof window === 'undefined') return { x: 1120, y: 640 };
+  return {
+    x: Math.max(20, window.innerWidth - 76),
+    y: Math.max(80, window.innerHeight - 92),
+  };
+}
 
 export const StudioAssistant: React.FC<StudioAssistantProps> = ({
   onSelectVoiceTab,
   onSelectVisual,
+  onSelectCreate,
+  promptOpen,
+  onPromptOpenChange,
 }) => {
   const reduce = useReducedMotion();
-  const [promptOpen, setPromptOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [hovered, setHovered] = useState(false);
   const [spotlight, setSpotlight] = useState<ActiveSpotlight | null>(null);
   const [activeSelector, setActiveSelector] = useState<string | null>(null);
 
+  // Movable floating icon position
+  const [pos, setPos] = useState<{ x: number; y: number }>(getInitialPos);
+  const dragRef = useRef<{
+    dragging: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  }>({
+    dragging: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    originX: 0,
+    originY: 0,
+  });
+
+  // Keep floating icon clamped inside viewport on resize
+  useEffect(() => {
+    const clampOnResize = () => {
+      setPos((prev) => ({
+        x: Math.max(16, Math.min(window.innerWidth - 64, prev.x)),
+        y: Math.max(72, Math.min(window.innerHeight - 64, prev.y)),
+      }));
+    };
+    window.addEventListener('resize', clampOnResize);
+    return () => window.removeEventListener('resize', clampOnResize);
+  }, []);
+
+  const setPromptOpen = (next: boolean) => {
+    if (next) {
+      setSpotlight(null);
+      setActiveSelector(null);
+    }
+    onPromptOpenChange(next);
+  };
+
   const resolveGuide = (raw: string): GuideTargetSpec => {
     const q = raw.toLowerCase();
+
+    if (
+      q.includes('audio') ||
+      q.includes('voiceover') ||
+      q.includes('pick audio') ||
+      q.includes('upload audio')
+    ) {
+      return {
+        selector: '[data-wonder-target="create-audio-btn"]',
+        title: 'Pick or Upload Audio',
+        instruction:
+          'Click Audio here to pick any Voice Studio render or upload an audio file straight from your computer.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (q.includes('move') || q.includes('reorder') || q.includes('rearrange') || q.includes('swap clip')) {
+      return {
+        selector: '[data-wonder-target="create-move-btn"]',
+        title: 'Move Clip Earlier or Later',
+        instruction:
+          'Split or add multiple video/audio clips, then use ← / → here to move the active segment to any other part of the video.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (q.includes('merge') || q.includes('rejoin') || q.includes('join')) {
+      return {
+        selector: '[data-wonder-target="create-merge-btn"]',
+        title: 'Merge Split Clips',
+        instruction:
+          'Select Video or Audio, slide near a split seam, and click Merge here to rejoin the ribbon seamlessly.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (q.includes('delete') || q.includes('remove')) {
+      return {
+        selector: '[data-wonder-target="create-delete-btn"]',
+        title: 'Delete Frame or Audio Slice',
+        instruction:
+          'Tap Video or Audio on the curved ribbon, center the slice you want gone, and click Delete here.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (q.includes('split') || q.includes('cut') || q.includes('trim') || q.includes('break')) {
+      return {
+        selector: '[data-wonder-target="create-split-btn"]',
+        title: 'Split Video or Audio',
+        instruction:
+          'Tap either the Video or Audio concave ribbon, swipe to your cut point, and click Split here.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (
+      q.includes('mouth') ||
+      q.includes('sync') ||
+      q.includes('lip') ||
+      q.includes('ai assist')
+    ) {
+      return {
+        selector: '[data-wonder-target="create-ai-btn"]',
+        title: 'AI Mouth-Sync',
+        instruction:
+          'Click AI Mouth-Sync here to lock your audio waveform ribbon directly to speaker mouth movement.',
+        prepare: () => onSelectCreate(),
+      };
+    }
+
+    if (
+      q.includes('combine') ||
+      q.includes('mix') ||
+      q.includes('add media') ||
+      q.includes('upload video') ||
+      q.includes('timeline')
+    ) {
+      return {
+        selector: '[data-wonder-target="create-add-media"]',
+        title: 'Pick or Upload Video',
+        instruction:
+          'Click Video here to load a Visual Studio render or upload an MP4/MOV straight from your computer.',
+        prepare: () => onSelectCreate(),
+      };
+    }
 
     if (q.includes('original video') || q.includes('driving') || q.includes('talking video')) {
       return {
         selector: '[data-wonder-target="visual-video-input"]',
         title: '02 · Original Video',
         instruction:
-          'Upload the original talking video here — your source face image will act out its speech and expressions.',
+          'Upload the original talking video here — your source photo will act out its speech and expressions.',
         prepare: () => onSelectVisual(),
       };
     }
 
-    if (q.includes('face') || q.includes('swap') || q.includes('visual') || q.includes('video')) {
+    if (q.includes('face') || q.includes('body') || q.includes('swap') || q.includes('visual') || q.includes('video')) {
       return {
         selector: '[data-wonder-target="visual-face-input"]',
-        title: '01 · Source Face Image',
+        title: '01 · Source Image',
         instruction:
-          'Upload the face photo you want to use here, pair it with an original talking video, and click Generate Video.',
+          'Upload your source face or full-body photo here, pair it with an original video, and click Generate Video.',
         prepare: () => onSelectVisual(),
       };
     }
@@ -100,12 +238,16 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       };
     }
 
-    if (q.includes('export') || q.includes('download') || q.includes('save') || q.includes('audioseal')) {
+    if (q.includes('export') || q.includes('download') || q.includes('save')) {
+      const hasCreateExport = !!document.querySelector('[data-wonder-target="create-export-btn"]');
       return {
-        selector: '[data-wonder-target="export-btn"]',
+        selector: hasCreateExport
+          ? '[data-wonder-target="create-export-btn"]'
+          : '[data-wonder-target="export-btn"]',
         title: 'Export Master',
-        instruction:
-          'Click Export here to download your AudioSeal-watermarked master track.',
+        instruction: hasCreateExport
+          ? 'Click Export here to render and download your final edited video.'
+          : 'Click Export here to download your AudioSeal-watermarked master track.',
       };
     }
 
@@ -118,12 +260,12 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       };
     }
 
-    if (q.includes('generate') || q.includes('render') || q.includes('create') || q.includes('start')) {
+    if (q.includes('generate') || q.includes('render') || q.includes('start')) {
       return {
         selector: '[data-wonder-target="generate-btn"]',
         title: 'Generate Voice',
         instruction:
-          'Type your script on the canvas, then click Generate here to render straight to the bottom dock.',
+          'Type your script on the canvas, then click Generate here to render straight to Voice Studio.',
         prepare: () => onSelectVoiceTab('tts'),
       };
     }
@@ -132,12 +274,11 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       selector: '[data-wonder-target="script-canvas"]',
       title: 'Script Canvas',
       instruction:
-        'Start by typing or pasting your script directly here, then click Generate below.',
+        'Type or paste your script directly here, or switch tabs at the top to use Visual or Create Studio.',
       prepare: () => onSelectVoiceTab('tts'),
     };
   };
 
-  // Re-measure target rect on window resize while spotlight is active
   useEffect(() => {
     if (!activeSelector) return;
     const handleResize = () => {
@@ -151,7 +292,6 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, [activeSelector]);
 
-  // Dismiss spotlight when user clicks the guided element
   useEffect(() => {
     if (!activeSelector) return;
     const el = document.querySelector<HTMLElement>(activeSelector);
@@ -171,9 +311,9 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     const spec = resolveGuide(trimmed);
     spec.prepare?.();
     setPromptOpen(false);
+    setHovered(false);
     setQuery('');
 
-    // Wait one frame so any tab switch mounts the target cleanly
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const el = document.querySelector<HTMLElement>(spec.selector);
@@ -189,10 +329,9 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     });
   };
 
-  // Compute safe callout position near the target without going off-screen
   const getCalloutPosition = (rect: DOMRect) => {
-    const cardW = 296;
-    const cardH = 116;
+    const cardW = Math.min(296, window.innerWidth - 32);
+    const cardH = 122;
     const margin = 16;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -205,8 +344,61 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     const idealLeft = rect.left + rect.width / 2 - cardW / 2;
     const left = Math.max(margin, Math.min(vw - cardW - margin, idealLeft));
 
-    return { top, left };
+    return { top, left, width: cardW };
   };
+
+  // Safe anchor for the open prompt card near the movable icon's current position
+  const getPromptPosition = () => {
+    if (typeof window === 'undefined') return { left: 16, top: 200 };
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const cardW = Math.min(390, vw - 24);
+    const cardH = 124;
+    const left = Math.max(12, Math.min(vw - cardW - 12, pos.x - cardW + 44));
+    const top = Math.max(72, Math.min(vh - cardH - 16, pos.y - cardH + 44));
+    return { left, top, width: cardW };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    dragRef.current = {
+      dragging: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: pos.x,
+      originY: pos.y,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!dragRef.current.dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+      dragRef.current.moved = true;
+    }
+    const nextX = Math.max(16, Math.min(window.innerWidth - 60, dragRef.current.originX + dx));
+    const nextY = Math.max(72, Math.min(window.innerHeight - 60, dragRef.current.originY + dy));
+    setPos({ x: nextX, y: nextY });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.dragging = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+    if (!wasMoved) {
+      setSpotlight(null);
+      setActiveSelector(null);
+      setPromptOpen(true);
+    }
+  };
+
+  const openLeftSide = typeof window !== 'undefined' && pos.x < window.innerWidth / 2;
 
   return (
     <>
@@ -214,7 +406,6 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       <AnimatePresence>
         {spotlight && (
           <>
-            {/* Crisp Target Focus Ring */}
             <motion.div
               key={`ring-${activeSelector}`}
               initial={reduce ? false : { opacity: 0, scale: 0.94 }}
@@ -230,18 +421,10 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
               className="fixed z-40 rounded-2xl border-2 border-ink pointer-events-none shadow-[0_0_0_6px_rgba(10,10,11,0.06)]"
             />
 
-            {/* Gliding WONDER Pointer Cursor */}
+            {/* Gliding WONDER Pointer Cursor flying straight from movable icon */}
             <motion.div
               key="wonder-cursor"
-              initial={
-                reduce
-                  ? false
-                  : {
-                      opacity: 0,
-                      x: window.innerWidth - 120,
-                      y: window.innerHeight - 120,
-                    }
-              }
+              initial={reduce ? false : { opacity: 0, x: pos.x, y: pos.y }}
               animate={{
                 opacity: 1,
                 x: spotlight.rect.left + spotlight.rect.width - 6,
@@ -260,9 +443,8 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
               </span>
             </motion.div>
 
-            {/* Concise Anchored Answer Bubble */}
             {(() => {
-              const pos = getCalloutPosition(spotlight.rect);
+              const calloutPos = getCalloutPosition(spotlight.rect);
               return (
                 <motion.div
                   key={`callout-${activeSelector}`}
@@ -270,8 +452,12 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 6 }}
                   transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ top: pos.top, left: pos.left }}
-                  className="fixed z-50 w-[296px] rounded-2xl bg-white/96 backdrop-blur-xl border border-black/[0.1] shadow-studio-lg p-4 font-display"
+                  style={{
+                    top: calloutPos.top,
+                    left: calloutPos.left,
+                    width: calloutPos.width,
+                  }}
+                  className="fixed z-50 rounded-2xl bg-white/96 backdrop-blur-xl border border-black/[0.1] shadow-studio-lg p-4 font-display"
                 >
                   <div className="flex items-start justify-between gap-2 mb-1.5">
                     <div className="inline-flex items-center gap-1.5">
@@ -327,73 +513,102 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Compact Floating Request Trigger / Single-Line Bar */}
-      <div className="fixed right-5 sm:right-7 bottom-20 z-30 font-display">
-        {!promptOpen ? (
+      {/* Movable Icon-First Trigger (Expands on Hover or Click, Draggable Anywhere) */}
+      {!promptOpen ? (
+        <div
+          style={{
+            left: pos.x,
+            top: pos.y,
+            transform: openLeftSide ? 'translateX(0)' : 'translateX(calc(-100% + 44px))',
+          }}
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+          className="fixed z-30 hidden sm:block font-display"
+        >
           <button
             type="button"
-            onClick={() => {
-              setSpotlight(null);
-              setActiveSelector(null);
-              setPromptOpen(true);
-            }}
-            aria-label="Ask WONDER anything"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/95 backdrop-blur-xl border border-black/[0.08] shadow-pill text-xs sm:text-[13px] font-semibold text-ink hover:border-ink transition-colors tactile-press"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            aria-label="Ask WONDER anything (drag to move)"
+            title="Click to ask · Drag to move"
+            className={`h-11 rounded-full bg-ink text-white border border-black/[0.12] shadow-studio-lg flex items-center justify-center transition-all duration-200 cursor-grab active:cursor-grabbing touch-none select-none ${
+              hovered ? 'px-4 gap-2' : 'w-11 px-0'
+            }`}
           >
-            <Sparkle weight="fill" className="w-3.5 h-3.5 text-ink" />
-            <span>Ask WONDER anything</span>
+            <Sparkle weight="fill" className="w-4 h-4 shrink-0 text-white" />
+            {hovered && (
+              <span className="text-xs font-semibold whitespace-nowrap">
+                Ask WONDER anything
+              </span>
+            )}
           </button>
-        ) : (
-          <div className="w-[calc(100vw-2.5rem)] sm:w-[400px] rounded-2xl bg-white/96 backdrop-blur-xl border border-black/[0.1] shadow-studio-lg p-3 space-y-2.5">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                triggerGuide(query);
+        </div>
+      ) : (
+        (() => {
+          const promptPos = getPromptPosition();
+          return (
+            <div
+              style={{
+                left: promptPos.left,
+                top: promptPos.top,
+                width: promptPos.width,
               }}
-              className="flex items-center gap-2"
+              className="fixed z-40 rounded-2xl bg-white/96 backdrop-blur-xl border border-black/[0.1] shadow-studio-lg p-3 space-y-2.5 font-display"
             >
-              <Sparkle weight="fill" className="w-4 h-4 text-ink shrink-0 ml-1" />
-              <input
-                type="text"
-                autoFocus
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Ask WONDER anything..."
-                className="flex-1 bg-transparent text-xs sm:text-sm text-ink placeholder:text-ink-muted focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!query.trim()}
-                aria-label="Show me"
-                className="w-8 h-8 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition-colors"
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  triggerGuide(query);
+                }}
+                className="flex items-center gap-2"
               >
-                <ArrowUp weight="bold" className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPromptOpen(false)}
-                aria-label="Close prompt"
-                className="w-8 h-8 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
-              >
-                <X weight="bold" className="w-3.5 h-3.5" />
-              </button>
-            </form>
-
-            <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
-              {QUICK_ASKS.map((item) => (
+                <Sparkle weight="fill" className="w-4 h-4 text-ink shrink-0 ml-1" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Ask WONDER anything..."
+                  className="flex-1 bg-transparent text-xs sm:text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+                />
                 <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => triggerGuide(item.query)}
-                  className="px-2.5 py-1 rounded-full border border-line hover:border-ink text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+                  type="submit"
+                  disabled={!query.trim()}
+                  aria-label="Show me"
+                  className="w-8 h-8 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition-colors"
                 >
-                  {item.label}
+                  <ArrowUp weight="bold" className="w-3.5 h-3.5" />
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromptOpen(false);
+                    setHovered(false);
+                  }}
+                  aria-label="Close prompt"
+                  className="w-8 h-8 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <X weight="bold" className="w-3.5 h-3.5" />
+                </button>
+              </form>
+
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
+                {QUICK_ASKS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => triggerGuide(item.query)}
+                    className="px-2.5 py-1 rounded-full border border-line hover:border-ink text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          );
+        })()
+      )}
     </>
   );
 };

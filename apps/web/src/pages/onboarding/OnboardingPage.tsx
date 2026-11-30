@@ -159,7 +159,7 @@ export const OnboardingPage: React.FC = () => {
       <PrismScatterLayer count={14} seed={151} />
 
       {/* Compact Top Bar with Progress Hairline */}
-      <header className="relative z-10 w-full max-w-5xl mx-auto px-6 sm:px-8 h-16 shrink-0 flex items-center justify-between gap-6">
+      <header className="relative z-10 w-full max-w-5xl mx-auto px-5 sm:px-8 h-14 sm:h-16 shrink-0 flex items-center justify-between gap-4">
         <Link
           to="/"
           aria-label="WONDER Home"
@@ -169,25 +169,25 @@ export const OnboardingPage: React.FC = () => {
         </Link>
 
         {/* 4-segment hairline step indicator */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5" aria-label={`Step ${step} of ${TOTAL_STEPS}`}>
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-1 sm:gap-1.5" aria-label={`Step ${step} of ${TOTAL_STEPS}`}>
             {[1, 2, 3, 4].map((idx) => (
               <span
                 key={idx}
-                className={`h-[2px] w-7 sm:w-10 rounded-full transition-colors duration-300 ${
+                className={`h-[2px] w-5 sm:w-10 rounded-full transition-colors duration-300 ${
                   idx <= step ? 'bg-ink' : 'bg-line'
                 }`}
               />
             ))}
           </div>
-          <span className="font-mono text-xs text-ink-muted tabular-nums">
-            0{step} / 0{TOTAL_STEPS}
+          <span className="font-mono text-[11px] sm:text-xs text-ink-muted tabular-nums">
+            0{step}/0{TOTAL_STEPS}
           </span>
         </div>
       </header>
 
-      {/* Single-Viewport Centered Step Stage */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-6 overflow-hidden">
+      {/* Single-Viewport Centered Step Stage (scrolls smoothly on short phones without clipping) */}
+      <main className="relative z-10 flex-1 min-h-0 flex items-start sm:items-center justify-center px-5 sm:px-6 py-5 sm:py-2 overflow-y-auto no-scrollbar">
         <div className="w-full max-w-[540px] py-2">
           <AnimatePresence mode="wait">
             {step === 1 && (

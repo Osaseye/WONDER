@@ -20,11 +20,11 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
   footer,
 }) => {
   return (
-    <div className="relative h-[100dvh] bg-white text-ink font-display flex flex-col overflow-hidden">
+    <div className="relative min-h-[100dvh] lg:h-[100dvh] bg-white text-ink font-display flex flex-col overflow-x-hidden lg:overflow-hidden">
       <PrismScatterLayer count={14} seed={seed} />
 
       {/* Compact Top Bar */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-6 sm:px-8 h-14 shrink-0 flex items-center justify-between">
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-5 sm:px-8 h-14 shrink-0 flex items-center justify-between">
         <Link
           to="/"
           aria-label="WONDER Home"
@@ -42,8 +42,8 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
         </Link>
       </header>
 
-      {/* Single-Viewport Centered Form Sanctuary */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-6 pb-4 overflow-hidden">
+      {/* Single-Viewport Centered Form Sanctuary (scrolls cleanly on tiny phones, zero scrollbar) */}
+      <main className="relative z-10 flex-1 flex items-center justify-center px-5 sm:px-6 py-6 lg:py-0 lg:pb-4 overflow-y-auto no-scrollbar lg:overflow-hidden">
         <div className="w-full max-w-[380px]">
           <div className="mb-4">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-ink leading-tight mb-1">

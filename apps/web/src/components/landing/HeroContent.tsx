@@ -20,7 +20,7 @@ export const HeroContent: React.FC<HeroContentProps> = ({
         initial={reduce ? false : { opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-        className="font-display text-5xl sm:text-6xl md:text-7xl lg:text-[5.25rem] font-bold tracking-[-0.035em] text-ink leading-[0.98] mb-6"
+        className="font-display text-[2.65rem] sm:text-6xl md:text-7xl lg:text-[5.25rem] font-bold tracking-[-0.035em] text-ink leading-[1.02] sm:leading-[0.98] mb-5 sm:mb-6"
       >
         Make imagination
         <br />
@@ -39,7 +39,7 @@ export const HeroContent: React.FC<HeroContentProps> = ({
         initial={reduce ? false : { opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.55, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-        className="text-base sm:text-lg md:text-[1.125rem] text-ink-secondary leading-relaxed max-w-[44ch] mb-10"
+        className="text-sm sm:text-lg md:text-[1.125rem] text-ink-secondary leading-relaxed max-w-[36ch] sm:max-w-[44ch] mb-8 sm:mb-10"
       >
         Transform the way you sound, look, and create with studio-grade AI.
       </motion.p>
@@ -49,7 +49,7 @@ export const HeroContent: React.FC<HeroContentProps> = ({
         initial={reduce ? false : { opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.55, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
-        className="flex flex-wrap items-center justify-center gap-3.5"
+        className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-3.5 w-full sm:w-auto max-w-xs sm:max-w-none"
       >
         <button
           type="button"

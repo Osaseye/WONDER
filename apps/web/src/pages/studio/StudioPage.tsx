@@ -22,10 +22,12 @@ import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import {
   INITIAL_RENDERS,
+  INITIAL_VISUAL_RENDERS,
   STARTER_VOICES,
   loadOnboardingProfile,
   type StudioRender,
   type StudioVoice,
+  type VisualRender,
 } from '@/data/studioVoices';
 
 type EngineTab = 'voice' | 'visual' | 'create';
@@ -47,6 +49,7 @@ export const StudioPage: React.FC = () => {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openSheet, setOpenSheet] = useState<OpenSheet>('none');
   const [dockVisible, setDockVisible] = useState(true);
+  const [assistantOpen, setAssistantOpen] = useState(false);
 
   // Voices & delivery controls
   const [voices, setVoices] = useState<StudioVoice[]>(() => {
@@ -82,6 +85,7 @@ export const StudioPage: React.FC = () => {
 
   // Renders & transport
   const [renders, setRenders] = useState<StudioRender[]>(INITIAL_RENDERS);
+  const [visualRenders, setVisualRenders] = useState<VisualRender[]>(INITIAL_VISUAL_RENDERS);
   const [activeRenderId, setActiveRenderId] = useState<string>(INITIAL_RENDERS[0].id);
   const [isPlaying, setIsPlaying] = useState(false);
   const [charsUsed, setCharsUsed] = useState(2400);
@@ -126,6 +130,7 @@ export const StudioPage: React.FC = () => {
         durationSec: duration,
         format,
         createdAt: 'Just now',
+        scriptText: trimmed,
         bars: Array.from({ length: 24 }, (_, idx) =>
           Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
         ),
@@ -321,12 +326,21 @@ export const StudioPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setAssistantOpen((prev) => !prev)}
+            aria-label="Ask WONDER anything"
+            className="sm:hidden inline-flex items-center justify-center w-8 h-8 rounded-full border border-line-strong text-ink bg-white"
+          >
+            <Sparkle weight="fill" className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             data-wonder-target="library-btn"
             onClick={() => setLibraryOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors"
           >
             <Stack weight="bold" className="w-3.5 h-3.5" />
-            <span>Library</span>
+            <span className="hidden xs:inline sm:inline">Library</span>
           </button>
 
           <button
@@ -339,8 +353,14 @@ export const StudioPage: React.FC = () => {
         </div>
       </header>
 
-      {/* Wide Open Center Creation Stage */}
-      <main className="relative z-10 flex-1 min-h-0 max-w-3xl w-full mx-auto px-5 sm:px-8 pt-4 pb-6 flex flex-col overflow-hidden">
+      {/* Wide Open Center Creation Stage (Create locks cleanly to single viewport) */}
+      <main
+        className={`relative z-10 flex-1 min-h-0 w-full mx-auto px-4 sm:px-8 pt-2 sm:pt-3 pb-4 sm:pb-5 flex flex-col ${
+          engine === 'create'
+            ? 'max-w-4xl overflow-hidden'
+            : 'max-w-3xl overflow-y-auto no-scrollbar lg:overflow-hidden'
+        }`}
+      >
         {engine === 'voice' && (
           <>
             {/* Clean Mode Tabs */}
@@ -407,7 +427,7 @@ export const StudioPage: React.FC = () => {
                   onChange={(e) => setScript(e.target.value)}
                   placeholder="Write or paste your script directly on the canvas..."
                   aria-label="Script text"
-                  className="flex-1 w-full resize-none bg-transparent text-ink text-lg sm:text-2xl leading-relaxed tracking-[-0.015em] placeholder:text-ink-muted/50 focus:outline-none"
+                  className="flex-1 min-h-[180px] w-full resize-none bg-transparent text-ink text-base sm:text-2xl leading-relaxed tracking-[-0.015em] placeholder:text-ink-muted/50 focus:outline-none"
                 />
 
                 {/* Inline Studio Control Bar (Desktop popovers / Mobile bottom sheets) */}
@@ -646,11 +666,21 @@ export const StudioPage: React.FC = () => {
         )}
 
         {/* VISUAL STUDIO (LIVE UI) */}
-        {engine === 'visual' && <VisualStudioWorkspace />}
+        {engine === 'visual' && (
+          <VisualStudioWorkspace
+            onVisualRendered={(render) =>
+              setVisualRenders((prev) => [render, ...prev])
+            }
+            onOpenInCreate={() => setEngine('create')}
+          />
+        )}
 
         {/* CREATE STUDIO (LIVE TIMELINE UI) */}
         {engine === 'create' && (
-          <CreateStudioWorkspace voiceRenders={renders} />
+          <CreateStudioWorkspace
+            voiceRenders={renders}
+            visualRenders={visualRenders}
+          />
         )}
       </main>
 
@@ -831,6 +861,8 @@ export const StudioPage: React.FC = () => {
 
       {/* Spatial Real-Time WONDER AI Guide */}
       <StudioAssistant
+        promptOpen={assistantOpen}
+        onPromptOpenChange={setAssistantOpen}
         onSelectVoiceTab={(mode) => {
           setEngine('voice');
           setVoiceMode(mode);
@@ -840,10 +872,14 @@ export const StudioPage: React.FC = () => {
           setEngine('visual');
           setOpenSheet('none');
         }}
+        onSelectCreate={() => {
+          setEngine('create');
+          setOpenSheet('none');
+        }}
       />
 
-      {/* Bottom Transport Dock (Dismissible) */}
-      {dockVisible && (
+      {/* Bottom Transport Dock (Voice Studio only) */}
+      {engine === 'voice' && dockVisible && (
         <StudioTransportDock
           key={activeRender.id}
           render={activeRender}

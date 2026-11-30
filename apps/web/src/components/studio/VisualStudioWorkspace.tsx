@@ -18,10 +18,19 @@ import {
   submitVisualJob,
   type VisualTransferScope,
 } from '@/lib/studioApi';
+import type { VisualRender } from '@/data/studioVoices';
 import faceMorphB from '@/assets/face-morph-b.jpg';
 import stageVideoImg from '@/assets/stage-video.jpg';
 
-export const VisualStudioWorkspace: React.FC = () => {
+interface VisualStudioWorkspaceProps {
+  onVisualRendered?: (render: VisualRender) => void;
+  onOpenInCreate?: () => void;
+}
+
+export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
+  onVisualRendered,
+  onOpenInCreate,
+}) => {
   const [scope, setScope] = useState<VisualTransferScope>('face');
 
   const [sourcePreview, setSourcePreview] = useState<string>(faceMorphB);
@@ -87,10 +96,20 @@ export const VisualStudioWorkspace: React.FC = () => {
         resolution,
       });
       setOutputFile(result.outputFileName);
+      onVisualRendered?.({
+        id: result.jobId,
+        title: result.outputFileName.replace(/\.mp4$/, ''),
+        scope,
+        durationSec: 14,
+        resolution: result.resolution,
+        createdAt: result.createdAt,
+        thumbnailUrl: sourcePreview,
+        videoUrl,
+      });
       toast.success('Video rendered', {
         description: `${
           scope === 'body' ? 'Full-body' : 'Face'
-        } transfer completed in ${result.resolution}.`,
+        } transfer completed in ${result.resolution} and added to Create Studio.`,
       });
     } finally {
       setRendering(false);
@@ -175,7 +194,7 @@ export const VisualStudioWorkspace: React.FC = () => {
       />
 
       {/* Open Pure-White Two-Step Visual Stage */}
-      <div className="flex-1 min-h-0 flex flex-col justify-center py-4 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col justify-start md:justify-center py-4 overflow-y-auto no-scrollbar md:overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-11 gap-5 sm:gap-6 items-center">
           {/* 01 · Source Face or Full-Body Image */}
           <div className="md:col-span-5 space-y-2">
@@ -201,7 +220,7 @@ export const VisualStudioWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => sourceInputRef.current?.click()}
-              className="group relative w-full aspect-[4/3] rounded-2xl border border-line hover:border-ink bg-white overflow-hidden transition-colors flex items-center justify-center"
+              className="group relative w-full aspect-[16/10] md:aspect-[4/3] rounded-2xl border border-line hover:border-ink bg-white overflow-hidden transition-colors flex items-center justify-center"
             >
               <img
                 src={sourcePreview}
@@ -265,7 +284,7 @@ export const VisualStudioWorkspace: React.FC = () => {
               </button>
             </div>
 
-            <div className="relative w-full aspect-[4/3] rounded-2xl border border-line hover:border-ink bg-canvas-recessed overflow-hidden transition-colors">
+            <div className="relative w-full aspect-[16/10] md:aspect-[4/3] rounded-2xl border border-line hover:border-ink bg-canvas-recessed overflow-hidden transition-colors">
               {videoUrl ? (
                 <video
                   src={videoUrl}
@@ -310,29 +329,41 @@ export const VisualStudioWorkspace: React.FC = () => {
               <Check weight="bold" className="w-4 h-4 shrink-0" />
               <span className="truncate">Rendered: {outputFile}</span>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                toast.success('Downloading video', {
-                  description: outputFile,
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink shrink-0 transition-colors"
-            >
-              <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-              <span>Download MP4</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenInCreate && (
+                <button
+                  type="button"
+                  onClick={onOpenInCreate}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ink hover:bg-accent-hover text-xs font-semibold text-white transition-colors"
+                >
+                  <span>Edit in Create</span>
+                  <ArrowRight weight="bold" className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  toast.success('Downloading video', {
+                    description: outputFile,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink transition-colors"
+              >
+                <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Download MP4</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
 
       {/* Inline Visual Toolbar */}
-      <div className="pt-4 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+      <div className="pt-4 border-t border-line flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => sourceInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
           >
             <UploadSimple weight="bold" className="w-3.5 h-3.5" />
             <span>{scope === 'body' ? 'Body Photo' : 'Face Photo'}</span>
@@ -341,7 +372,7 @@ export const VisualStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => videoInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
           >
             <UploadSimple weight="bold" className="w-3.5 h-3.5" />
             <span>Original Video</span>
@@ -363,7 +394,7 @@ export const VisualStudioWorkspace: React.FC = () => {
           data-wonder-target="visual-render-btn"
           disabled={rendering}
           onClick={handleGenerateVideo}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
+          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
         >
           <Sparkle weight="fill" className="w-4 h-4" />
           <span>

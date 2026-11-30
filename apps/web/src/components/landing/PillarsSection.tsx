@@ -168,7 +168,7 @@ const VideoTimelineStrip: React.FC = () => {
   return (
     <div className="w-full space-y-6">
       {/* Unboxed Floating Film Frame */}
-      <div className="relative w-full aspect-[21/9] sm:aspect-[16/7] overflow-hidden bg-white">
+      <div className="relative w-full aspect-[16/10] sm:aspect-[16/7] overflow-hidden bg-white">
         <img
           src={stageVideoImg}
           alt="Sunlit cinematic wide film frame of a creative director walking through a minimalist white gallery"
@@ -227,22 +227,22 @@ export const PillarsSection: React.FC = () => {
   return (
     <section
       id="pillars"
-      className="relative overflow-hidden w-full py-28 lg:py-40 bg-white font-display scroll-mt-20"
+      className="relative overflow-hidden w-full py-16 sm:py-24 lg:py-40 bg-white font-display scroll-mt-20"
     >
       <PrismScatterLayer count={22} seed={11} />
-      <div className="relative z-10 max-w-6xl mx-auto px-6 sm:px-8 lg:px-10">
+      <div className="relative z-10 max-w-6xl mx-auto px-5 sm:px-8 lg:px-10">
         {/* Open Section Heading */}
-        <div className="max-w-2xl mb-24 lg:mb-32">
-          <h2 className="text-4xl sm:text-5xl lg:text-[3.5rem] font-bold tracking-[-0.035em] text-ink leading-[1.04] mb-5">
+        <div className="max-w-2xl mb-14 sm:mb-20 lg:mb-32">
+          <h2 className="text-3xl sm:text-5xl lg:text-[3.5rem] font-bold tracking-[-0.035em] text-ink leading-[1.06] sm:leading-[1.04] mb-4 sm:mb-5">
             Three engines, one studio pipeline.
           </h2>
-          <p className="text-base sm:text-lg text-ink-secondary leading-relaxed">
+          <p className="text-sm sm:text-lg text-ink-secondary leading-relaxed">
             Voice, face, and motion operating together directly inside one unified workflow.
           </p>
         </div>
 
         {/* Unboxed Autonomous Studio Sequence */}
-        <div className="space-y-32 lg:space-y-44">
+        <div className="space-y-20 sm:space-y-28 lg:space-y-44">
           {/* 01 · Voice Studio */}
           <div
             id="voice"
