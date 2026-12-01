@@ -21,6 +21,9 @@ import modal
 
 app = modal.App("wonder-create-engine")
 
+weights_vol = modal.Volume.from_name("wonder-model-weights", create_if_missing=True)
+WEIGHTS_DIR = "/weights"
+
 create_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg")
@@ -265,13 +268,13 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
 @app.function(
     image=create_image,
     gpu="T4",
+    volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
     timeout=600,
 )
 def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
     """
-    GPU-accelerated AI Mouth-Sync worker (T4).
-    Muxes & aligns target audio track onto video; ready to plug LatentSync/MuseTalk weights.
+    GPU-accelerated AI Mouth-Sync worker (T4 + LatentSync/MuseTalk volume mounted at /weights).
     """
     job_id = job["jobId"]
     user_id = job["userId"]

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
 
@@ -24,11 +25,35 @@ export async function visualRoutes(app: FastifyInstance) {
     const user = request.authUser!;
     const jobType = parsed.data.scope === 'body' ? 'visual_body' : 'visual_face';
 
+    // Resolve uploaded asset UUIDs to their Cloudflare R2 object keys for Modal GPU workers
+    let sourceR2Keys: string[] = [];
+    let drivingVideoR2Key: string | undefined;
+
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const allIds = [...parsed.data.sourceAssetIds, parsed.data.drivingVideoAssetId];
+      const { data: rows } = await supabase
+        .from('assets')
+        .select('id, r2_key')
+        .in('id', allIds)
+        .eq('user_id', user.id);
+
+      const keyMap = new Map((rows ?? []).map((r) => [r.id as string, r.r2_key as string]));
+      sourceR2Keys = parsed.data.sourceAssetIds
+        .map((id) => keyMap.get(id))
+        .filter((k): k is string => Boolean(k));
+      drivingVideoR2Key = keyMap.get(parsed.data.drivingVideoAssetId);
+    }
+
     const job = await createAndDispatchJob({
       userId: user.id,
       projectId: parsed.data.projectId ?? null,
       type: jobType,
-      inputPayload: parsed.data,
+      inputPayload: {
+        ...parsed.data,
+        sourceR2Keys,
+        drivingVideoR2Key,
+      },
     });
 
     return reply.status(202).send({ job });
