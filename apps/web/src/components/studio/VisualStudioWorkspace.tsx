@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import {
-  UploadSimple,
   SlidersHorizontal,
   Sparkle,
   DownloadSimple,
@@ -8,7 +7,6 @@ import {
   X,
   UserFocus,
   Person,
-  VideoCamera,
   Play,
   ArrowRight,
   Plus,
@@ -74,9 +72,26 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const [videoName, setVideoName] = useState<string>('Original_Talking_Video.mp4');
   const [drivingAssetId, setDrivingAssetId] = useState<string | null>(null);
 
-  // Controls & Guide modals
+  // Controls, Extra Angles & Walkthrough Guide
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [anglesOpen, setAnglesOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [tourStep, setTourStep] = useState<0 | 1 | 2>(() => {
+    try {
+      return window.localStorage.getItem('wonder_visual_tour_seen') ? 0 : 1;
+    } catch {
+      return 0;
+    }
+  });
+
+  const dismissTour = () => {
+    setTourStep(0);
+    try {
+      window.localStorage.setItem('wonder_visual_tour_seen', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [identityPreservation, setIdentityPreservation] = useState(90);
   const [transferStrength, setTransferStrength] = useState(85);
   const [lipSyncLock, setLipSyncLock] = useState(true);
@@ -280,9 +295,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const displayStepMessage = liveJob?.stepMessage ?? localStepMsg;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col justify-between">
-      {/* Header Row with Face Only / Full Body Scope Switcher + Capture Criteria Guide */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-line shrink-0">
+    <div className="flex-1 min-h-0 flex flex-col justify-between font-display">
+      {/* Header Row with Face Only / Full Body Scope Switcher + Quiet Guide Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-line shrink-0">
         <div
           role="tablist"
           aria-label="Visual transfer scope"
@@ -296,7 +311,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               setScope('face');
               setOutputFile(null);
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               scope === 'face'
                 ? 'bg-ink text-white'
                 : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
@@ -314,7 +329,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               setScope('body');
               setOutputFile(null);
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               scope === 'body'
                 ? 'bg-ink text-white'
                 : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
@@ -325,19 +340,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setGuideOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-line hover:border-ink text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
-          >
-            <Info weight="bold" className="w-3.5 h-3.5" />
-            <span>Capture Guide</span>
-          </button>
-          <span className="hidden sm:inline font-mono text-[11px] text-ink-muted">
-            {scope === 'body' ? 'MOTIONENGINE' : 'LIVEPORTRAIT'} · {resolution}
-          </span>
-        </div>
+        <button
+          type="button"
+          onClick={() => setGuideOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line hover:border-ink text-xs font-medium text-ink-secondary hover:text-ink transition-colors"
+        >
+          <Info weight="bold" className="w-3.5 h-3.5" />
+          <span>Guide</span>
+        </button>
       </div>
 
       {/* Hidden File Inputs */}
@@ -363,34 +373,29 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         onChange={handleVideoUpload}
       />
 
-      {/* Open Pure-White Two-Step Visual Stage */}
-      <div className="flex-1 min-h-0 flex flex-col justify-start md:justify-center py-3 overflow-y-auto no-scrollbar md:overflow-hidden">
-        <div className="grid grid-cols-1 md:grid-cols-11 gap-4 sm:gap-5 items-start">
-          {/* 01 · Source Face or Full-Body Photo + Guided Multi-Angle Slots */}
-          <div className="md:col-span-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-ink-muted">
-                {scope === 'body' ? (
-                  <Person weight="bold" className="w-3.5 h-3.5 text-ink" />
-                ) : (
-                  <UserFocus weight="bold" className="w-3.5 h-3.5 text-ink" />
-                )}
-                {scope === 'body' ? '01 · Full-Body Front Photo' : '01 · Front Face Photo'}
+      {/* Spacious Two-Card Visual Stage */}
+      <div className="flex-1 min-h-0 flex flex-col justify-start md:justify-center py-4 sm:py-6 overflow-y-auto no-scrollbar md:overflow-visible">
+        <div className="grid grid-cols-1 md:grid-cols-11 gap-5 sm:gap-7 items-start">
+          {/* Card 01 · Source Face / Body */}
+          <div className="md:col-span-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-sm font-semibold tracking-[-0.015em] text-ink">
+                {scope === 'body' ? 'Source Body' : 'Source Face'}
               </span>
-              <button
-                type="button"
-                data-wonder-target="visual-face-input"
-                onClick={() => sourceInputRef.current?.click()}
-                className="text-xs font-semibold text-ink hover:underline"
-              >
-                Upload
-              </button>
+              <span className="text-xs text-ink-muted truncate max-w-[55%]">
+                {sourceName}
+              </span>
             </div>
 
             <button
               type="button"
+              data-wonder-target="visual-face-input"
               onClick={() => sourceInputRef.current?.click()}
-              className="group relative w-full aspect-[16/10] md:aspect-[16/11] rounded-2xl border border-line hover:border-ink bg-white overflow-hidden transition-colors flex items-center justify-center"
+              className={`group relative w-full aspect-[16/10] rounded-2xl border bg-white overflow-hidden transition-all flex items-center justify-center ${
+                tourStep === 1
+                  ? 'border-ink ring-2 ring-ink/15 shadow-studio'
+                  : 'border-line hover:border-ink'
+              }`}
             >
               <img
                 src={sourcePreview}
@@ -401,96 +406,89 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 }
                 className="w-full h-full object-contain object-center"
               />
-              <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-white/92 backdrop-blur-md border border-black/[0.08] font-mono text-[10px] text-ink truncate max-w-[85%]">
-                {sourceName}
+              <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute inset-x-0 bottom-3 flex justify-center pointer-events-none">
+                <span className="px-3 py-1 rounded-full bg-white/95 backdrop-blur-md border border-black/[0.08] text-xs font-medium text-ink shadow-sm">
+                  Change photo
+                </span>
               </span>
             </button>
 
-            {/* Guided Multi-Angle Slots for Studio-Grade Reconstruction */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-mono text-ink-muted uppercase tracking-wider">
-                  Multi-Angle Refs ({totalAngles}/4)
-                </span>
-                <span className="font-medium text-ink">{qualityLabel}</span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1.5">
-                {angleSlots.map((slot) => {
-                  const uploaded = angleUploads[slot.id];
-                  return (
-                    <button
-                      key={slot.id}
-                      type="button"
-                      title={slot.tip}
-                      onClick={() => {
-                        setActiveAngleSlot(slot.id);
-                        angleInputRef.current?.click();
-                      }}
-                      className={`relative h-12 rounded-xl border text-left px-2 flex items-center gap-1.5 overflow-hidden transition-colors ${
-                        uploaded
-                          ? 'border-ink bg-canvas-recessed/60'
-                          : 'border-dashed border-line-strong hover:border-ink bg-white'
-                      }`}
-                    >
-                      {uploaded ? (
-                        <>
-                          <img
-                            src={uploaded.preview}
-                            alt={slot.label}
-                            className="w-7 h-7 rounded-md object-cover object-top shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-[10px] font-semibold text-ink truncate">
-                              {slot.label}
-                            </div>
-                            <div className="text-[9px] text-ink-muted flex items-center gap-0.5">
-                              <Check weight="bold" className="w-2.5 h-2.5 text-ink" />
-                              <span>Ready</span>
-                            </div>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex flex-col items-start min-w-0">
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-ink truncate">
-                            <Plus weight="bold" className="w-2.5 h-2.5 shrink-0" />
-                            <span>{slot.label}</span>
-                          </span>
-                          <span className="text-[9px] text-ink-muted truncate w-full">
-                            Optional
-                          </span>
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setAnglesOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line hover:border-ink bg-white text-xs font-medium text-ink-secondary hover:text-ink transition-colors"
+              >
+                {totalAngles > 1 ? (
+                  <Check weight="bold" className="w-3.5 h-3.5 text-ink" />
+                ) : (
+                  <Plus weight="bold" className="w-3.5 h-3.5 text-ink" />
+                )}
+                <span>Add extra angles ({totalAngles}/4)</span>
+              </button>
+              <span className="text-xs text-ink-muted hidden sm:inline">
+                {totalAngles >= 4 ? 'Studio-grade lock' : 'Optional'}
+              </span>
             </div>
+
+            {/* First-visit WONDER AI Walkthrough — Step 1 */}
+            {tourStep === 1 && (
+              <div className="p-3.5 rounded-2xl border border-line-strong bg-white/95 backdrop-blur-md shadow-studio space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                    <Sparkle weight="fill" className="w-3.5 h-3.5 text-ink" />
+                    <span>WONDER AI · Step 1 of 2</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={dismissTour}
+                    className="text-xs text-ink-muted hover:text-ink"
+                  >
+                    Skip
+                  </button>
+                </div>
+                <p className="text-xs text-ink-secondary leading-relaxed">
+                  {scope === 'body'
+                    ? 'Start with a sharp head-to-toe front photo. Tap "Add extra angles" if you want 45° turns and a close-up face for tighter realism.'
+                    : 'Drop a clear front portrait with even lighting and open eyes. Add extra 3/4 angles anytime for cleaner head turns.'}
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setTourStep(2)}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-ink text-white text-xs font-medium hover:bg-accent-hover transition-colors"
+                  >
+                    <span>Next</span>
+                    <ArrowRight weight="bold" className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Center Flow Indicator */}
-          <div className="hidden md:flex md:col-span-1 flex-col items-center justify-center text-ink-muted pt-24">
-            <ArrowRight weight="bold" className="w-4 h-4 text-ink" />
+          <div className="hidden md:flex md:col-span-1 flex-col items-center justify-center text-ink-muted pt-32">
+            <ArrowRight weight="bold" className="w-4 h-4 text-ink/70" />
           </div>
 
-          {/* 02 · Original Driving Video + Criteria Checklist */}
-          <div className="md:col-span-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-ink-muted">
-                <VideoCamera weight="bold" className="w-3.5 h-3.5 text-ink" />
-                {scope === 'body' ? '02 · Original Body Video' : '02 · Original Talking Video'}
+          {/* Card 02 · Driving Video */}
+          <div className="md:col-span-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-sm font-semibold tracking-[-0.015em] text-ink">
+                Driving Video
               </span>
-              <button
-                type="button"
-                data-wonder-target="visual-video-input"
-                onClick={() => videoInputRef.current?.click()}
-                className="text-xs font-semibold text-ink hover:underline"
-              >
-                Upload
-              </button>
+              <span className="text-xs text-ink-muted truncate max-w-[55%]">
+                {videoName}
+              </span>
             </div>
 
-            <div className="relative w-full aspect-[16/10] md:aspect-[16/11] rounded-2xl border border-line hover:border-ink bg-canvas-recessed overflow-hidden transition-colors">
+            <div
+              className={`relative w-full aspect-[16/10] rounded-2xl border bg-canvas-recessed overflow-hidden transition-all ${
+                tourStep === 2
+                  ? 'border-ink ring-2 ring-ink/15 shadow-studio'
+                  : 'border-line hover:border-ink'
+              }`}
+            >
               {videoUrl ? (
                 <video
                   src={videoUrl}
@@ -501,51 +499,76 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               ) : (
                 <button
                   type="button"
+                  data-wonder-target="visual-video-input"
                   onClick={() => videoInputRef.current?.click()}
                   className="w-full h-full relative flex items-center justify-center group"
                 >
                   <img
                     src={stageVideoImg}
                     alt="Original driving video preview frame"
-                    className="w-full h-full object-cover object-top opacity-90 group-hover:opacity-100 transition-opacity"
+                    className="w-full h-full object-cover object-top opacity-92 group-hover:opacity-100 transition-opacity"
                   />
                   <span className="absolute w-11 h-11 rounded-full bg-white/95 text-ink shadow-studio flex items-center justify-center">
                     <Play weight="fill" className="w-4 h-4 ml-0.5" />
                   </span>
                 </button>
               )}
-
-              <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-white/92 backdrop-blur-md border border-black/[0.08] font-mono text-[10px] text-ink truncate max-w-[85%] pointer-events-none">
-                {videoName}
-              </span>
             </div>
 
-            {/* Clear Driving Video Criteria Strip */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="font-mono text-[10.5px] uppercase tracking-wider text-ink-muted">
-                Ideal Driving Video Criteria
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(scope === 'body'
-                  ? ['Full body in frame', 'Clear lighting', 'Smooth movement', 'MP4 / MOV']
-                  : ['Clear eyes & lips', 'Even front light', 'Steady camera', 'MP4 / MOV']
-                ).map((item) => (
-                  <span
-                    key={item}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-line bg-white text-[10px] font-medium text-ink-secondary"
-                  >
-                    <Check weight="bold" className="w-2.5 h-2.5 text-ink" />
-                    <span>{item}</span>
+            <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-ink-muted">
+              <span>5–15s MP4 or MOV · Steady, well-lit framing</span>
+              {videoUrl && (
+                <button
+                  type="button"
+                  onClick={() => videoInputRef.current?.click()}
+                  className="font-medium text-ink hover:underline shrink-0"
+                >
+                  Replace
+                </button>
+              )}
+            </div>
+
+            {/* First-visit WONDER AI Walkthrough — Step 2 */}
+            {tourStep === 2 && (
+              <div className="p-3.5 rounded-2xl border border-line-strong bg-white/95 backdrop-blur-md shadow-studio space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                    <Sparkle weight="fill" className="w-3.5 h-3.5 text-ink" />
+                    <span>WONDER AI · Step 2 of 2</span>
                   </span>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissTour();
+                      setGuideOpen(true);
+                    }}
+                    className="text-xs font-medium text-ink-secondary hover:text-ink"
+                  >
+                    Full guide
+                  </button>
+                </div>
+                <p className="text-xs text-ink-secondary leading-relaxed">
+                  {scope === 'body'
+                    ? 'Upload a steady video with your subject’s full body clearly visible in frame and smooth lighting.'
+                    : 'Upload a well-lit talking video with clear eyes and lips. Your source face will mirror every expression.'}
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={dismissTour}
+                    className="px-3.5 py-1 rounded-full bg-ink text-white text-xs font-medium hover:bg-accent-hover transition-colors"
+                  >
+                    Got it
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
 
         {/* LIVE SUPABASE REALTIME WEBSOCKET GPU PROGRESS BAR */}
         {rendering && (
-          <div className="mt-4 p-3.5 rounded-2xl border border-ink/15 bg-canvas-recessed/70 space-y-2">
+          <div className="mt-5 p-3.5 rounded-2xl border border-ink/15 bg-canvas-recessed/70 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="inline-flex items-center gap-2 font-semibold text-ink min-w-0">
                 <Broadcast weight="bold" className="w-3.5 h-3.5 shrink-0 animate-pulse" />
@@ -566,7 +589,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
         {/* Rendered Output Strip */}
         {outputFile && !rendering && (
-          <div className="mt-4 pt-3 border-t border-line flex items-center justify-between gap-4">
+          <div className="mt-5 pt-3 border-t border-line flex items-center justify-between gap-4">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-ink min-w-0">
               <Check weight="bold" className="w-4 h-4 shrink-0" />
               <span className="truncate">Rendered: {outputFile}</span>
@@ -601,44 +624,24 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         )}
       </div>
 
-      {/* Bottom Action Bar */}
-      <div className="pt-3 border-t border-line flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => sourceInputRef.current?.click()}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
-          >
-            <UploadSimple weight="bold" className="w-3.5 h-3.5" />
-            <span>{scope === 'body' ? 'Source Body' : 'Source Face'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => videoInputRef.current?.click()}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
-          >
-            <UploadSimple weight="bold" className="w-3.5 h-3.5" />
-            <span>Original Video</span>
-          </button>
-
-          <button
-            type="button"
-            data-wonder-target="visual-controls-btn"
-            onClick={() => setControlsOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
-          >
-            <SlidersHorizontal weight="bold" className="w-3.5 h-3.5" />
-            <span>Controls</span>
-          </button>
-        </div>
+      {/* Minimal Bottom Action Bar */}
+      <div className="pt-3.5 border-t border-line flex items-center justify-between gap-3 shrink-0">
+        <button
+          type="button"
+          data-wonder-target="visual-controls-btn"
+          onClick={() => setControlsOpen(true)}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
+        >
+          <SlidersHorizontal weight="bold" className="w-3.5 h-3.5" />
+          <span>Controls · {resolution}</span>
+        </button>
 
         <button
           type="button"
           data-wonder-target="visual-render-btn"
           disabled={rendering}
           onClick={handleGenerateVideo}
-          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
+          className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
         >
           <Sparkle weight="fill" className="w-4 h-4" />
           <span>
@@ -650,6 +653,92 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           </span>
         </button>
       </div>
+
+      {/* Extra Multi-Angle References Modal */}
+      {anglesOpen && (
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
+          <button
+            type="button"
+            aria-label="Close extra angles"
+            onClick={() => setAnglesOpen(false)}
+            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
+          />
+
+          <div className="relative z-10 w-full sm:max-w-md bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-ink">
+                  Extra Reference Angles ({totalAngles}/4)
+                </h3>
+                <p className="text-xs text-ink-secondary mt-0.5">{qualityLabel}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnglesOpen(false)}
+                aria-label="Close"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed"
+              >
+                <X weight="bold" className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {angleSlots.map((slot) => {
+                const uploaded = angleUploads[slot.id];
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveAngleSlot(slot.id);
+                      angleInputRef.current?.click();
+                    }}
+                    className={`w-full p-3 rounded-2xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                      uploaded
+                        ? 'border-ink bg-canvas-recessed/60'
+                        : 'border-dashed border-line-strong hover:border-ink bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {uploaded ? (
+                        <img
+                          src={uploaded.preview}
+                          alt={slot.label}
+                          className="w-10 h-10 rounded-xl object-cover object-top shrink-0"
+                        />
+                      ) : (
+                        <span className="w-10 h-10 rounded-xl border border-line bg-canvas-recessed/50 flex items-center justify-center shrink-0">
+                          <Plus weight="bold" className="w-4 h-4 text-ink" />
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-ink truncate">
+                          {slot.label}
+                        </div>
+                        <div className="text-xs text-ink-secondary truncate">
+                          {slot.tip}
+                        </div>
+                      </div>
+                    </div>
+
+                    <span className="text-xs font-medium text-ink shrink-0">
+                      {uploaded ? 'Replace' : 'Add'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAnglesOpen(false)}
+              className="w-full py-2.5 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Capture Criteria Guide Modal */}
       {guideOpen && (
@@ -713,13 +802,25 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setGuideOpen(false)}
-              className="w-full py-2.5 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
-            >
-              Got it
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setGuideOpen(false);
+                  setTourStep(1);
+                }}
+                className="flex-1 py-2.5 rounded-full border border-line-strong hover:border-ink text-xs font-medium text-ink transition-colors"
+              >
+                Replay walkthrough
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideOpen(false)}
+                className="flex-1 py-2.5 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
+              >
+                Got it
+              </button>
+            </div>
           </div>
         </div>
       )}

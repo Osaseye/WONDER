@@ -47,6 +47,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
 }) => {
   const reduce = useReducedMotion();
   const [query, setQuery] = useState('');
+  const [thinking, setThinking] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [spotlight, setSpotlight] = useState<ActiveSpotlight | null>(null);
   const [activeSelector, setActiveSelector] = useState<string | null>(null);
@@ -304,26 +305,73 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     return () => el.removeEventListener('click', dismiss);
   }, [activeSelector]);
 
-  const triggerGuide = (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
+  const WONDER_AI_URL =
+    (import.meta.env.VITE_WONDER_AI_URL as string | undefined) ||
+    'https://wonder-ai.inventra.workers.dev';
 
-    const spec = resolveGuide(trimmed);
-    spec.prepare?.();
+  const triggerGuide = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || thinking) return;
+
+    setThinking(true);
+    let spec: GuideTargetSpec | null = null;
+
+    try {
+      const res = await fetch(`${WONDER_AI_URL.replace(/\/$/, '')}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: trimmed }),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          studio?: 'voice' | 'visual' | 'create' | null;
+          voiceTab?: 'tts' | 'clone' | 'convert' | null;
+          target?: string | null;
+          title?: string;
+          instruction?: string;
+        };
+
+        const prepare = () => {
+          if (data.studio === 'visual') onSelectVisual();
+          else if (data.studio === 'create') onSelectCreate();
+          else if (data.studio === 'voice') {
+            onSelectVoiceTab(data.voiceTab ?? 'tts');
+          }
+        };
+
+        const fallbackLocal = resolveGuide(trimmed);
+        spec = {
+          selector: data.target
+            ? `[data-wonder-target="${data.target}"]`
+            : fallbackLocal.selector,
+          title: data.title || fallbackLocal.title,
+          instruction: data.instruction || fallbackLocal.instruction,
+          prepare: data.studio ? prepare : fallbackLocal.prepare,
+        };
+      }
+    } catch {
+      // Fall back cleanly to local deterministic guide when offline
+    } finally {
+      setThinking(false);
+    }
+
+    const finalSpec = spec ?? resolveGuide(trimmed);
+    finalSpec.prepare?.();
     setPromptOpen(false);
     setHovered(false);
     setQuery('');
 
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLElement>(spec.selector);
+        const el = document.querySelector<HTMLElement>(finalSpec.selector);
         if (!el) return;
         const rect = el.getBoundingClientRect();
-        setActiveSelector(spec.selector);
+        setActiveSelector(finalSpec.selector);
         setSpotlight({
           rect,
-          title: spec.title,
-          instruction: spec.instruction,
+          title: finalSpec.title,
+          instruction: finalSpec.instruction,
         });
       });
     });
@@ -574,11 +622,15 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
                 />
                 <button
                   type="submit"
-                  disabled={!query.trim()}
+                  disabled={!query.trim() || thinking}
                   aria-label="Show me"
                   className="w-8 h-8 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition-colors"
                 >
-                  <ArrowUp weight="bold" className="w-3.5 h-3.5" />
+                  {thinking ? (
+                    <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" />
+                  ) : (
+                    <ArrowUp weight="bold" className="w-3.5 h-3.5" />
+                  )}
                 </button>
                 <button
                   type="button"

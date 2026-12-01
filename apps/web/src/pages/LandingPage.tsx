@@ -4,6 +4,7 @@ import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
 import { HeroSection } from '@/components/landing/HeroSection';
 import { PillarsSection } from '@/components/landing/PillarsSection';
+import { WonderAiSection } from '@/components/landing/WonderAiSection';
 import { CreatorShowcaseSection } from '@/components/landing/CreatorShowcaseSection';
 import { TrustSection } from '@/components/landing/TrustSection';
 import { PricingSection } from '@/components/landing/PricingSection';
@@ -11,8 +12,8 @@ import { FaqSection } from '@/components/landing/FaqSection';
 
 export const LandingPage: React.FC = () => {
   const handleExplore = () => {
-    toast.info('Welcome to WONDER! Studio preview launching...', {
-      description: 'Voice Studio soft launch in progress.',
+    toast.info('Welcome to WONDER', {
+      description: 'Voice, Visual, Create, and WONDER AI are live inside the workspace.',
     });
     const el = document.getElementById('pillars');
     if (el) {
@@ -21,9 +22,13 @@ export const LandingPage: React.FC = () => {
   };
 
   const handleWatchDemo = () => {
-    toast('Demo Player', {
-      description: 'Opening the 60-second WONDER product tour.',
-    });
+    const el = document.getElementById('wonder-ai');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+      toast('Interactive Studio Walkthrough', {
+        description: 'Explore WONDER AI and live Voice, Visual, and Create workspaces below.',
+      });
+    }
   };
 
   return (
@@ -36,6 +41,7 @@ export const LandingPage: React.FC = () => {
           onWatchDemoClick={handleWatchDemo}
         />
         <PillarsSection />
+        <WonderAiSection />
         <CreatorShowcaseSection />
         <TrustSection />
         <PricingSection />

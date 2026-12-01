@@ -75,20 +75,7 @@ export const STARTER_VOICES: StudioVoice[] = [
   },
 ];
 
-export const INITIAL_RENDERS: StudioRender[] = [
-  {
-    id: 'render-1',
-    title: 'Welcome_Intro_Master',
-    voiceName: 'Tunde',
-    mode: 'TTS',
-    durationSec: 14,
-    format: 'WAV 48kHz',
-    createdAt: 'Just now',
-    scriptText:
-      'Welcome to WONDER. Transform the way you sound, look, and create with studio-grade AI.',
-    bars: [26, 48, 72, 58, 86, 64, 92, 52, 78, 44, 84, 62, 74, 46, 80, 56, 68, 42, 76, 50, 64, 38, 54, 30],
-  },
-];
+export const INITIAL_RENDERS: StudioRender[] = [];
 
 export const INITIAL_VISUAL_RENDERS: VisualRender[] = [
   {

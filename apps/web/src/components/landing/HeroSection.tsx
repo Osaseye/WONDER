@@ -25,7 +25,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       </div>
 
       {/* Quiet Bottom Studio Index */}
-      <div className="relative z-10 max-w-5xl w-full mx-auto pt-4 flex items-center justify-center gap-7 sm:gap-10 text-xs font-mono uppercase tracking-[0.18em] text-ink-secondary">
+      <div className="relative z-10 max-w-5xl w-full mx-auto pt-4 flex flex-wrap items-center justify-center gap-6 sm:gap-10 text-xs font-mono uppercase tracking-[0.18em] text-ink-secondary">
         <a
           href="#voice"
           className="inline-flex items-center gap-2 hover:text-ink transition-colors"
@@ -46,6 +46,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#FFB36A]" aria-hidden="true" />
           <span>Create</span>
+        </a>
+        <a
+          href="#wonder-ai"
+          className="inline-flex items-center gap-2 hover:text-ink transition-colors"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-ink" aria-hidden="true" />
+          <span>WONDER AI</span>
         </a>
       </div>
     </section>
