@@ -193,15 +193,36 @@ class VisualEngine:
                 rendered_raw: Path = driving_path
 
                 if self.weights_ready and source_path is not None:
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 45,
-                            "stepMessage": f"Running {engine_label} LivePortrait inference on T4 GPU",
-                        },
-                    )
+                    if scope == "body":
+                        _notify_webhook(
+                            webhook_url,
+                            webhook_secret,
+                            {
+                                "status": "processing",
+                                "progressPercent": 32,
+                                "stepMessage": "Analyzing full-body subject & driving motion",
+                            },
+                        )
+                        _notify_webhook(
+                            webhook_url,
+                            webhook_secret,
+                            {
+                                "status": "processing",
+                                "progressPercent": 48,
+                                "stepMessage": "Running MotionEngine full-frame transfer on T4 GPU",
+                            },
+                        )
+                    else:
+                        _notify_webhook(
+                            webhook_url,
+                            webhook_secret,
+                            {
+                                "status": "processing",
+                                "progressPercent": 45,
+                                "stepMessage": f"Running {engine_label} LivePortrait inference on T4 GPU",
+                            },
+                        )
+
                     lp_cmd = [
                         "python",
                         f"{LIVEPORTRAIT_DIR}/inference.py",
@@ -212,6 +233,18 @@ class VisualEngine:
                         "-o",
                         str(lp_out_dir),
                     ]
+                    if scope == "body":
+                        lp_cmd += [
+                            "--flag-relative-motion",
+                            "--flag-paste-back",
+                            "--flag-do-crop",
+                            "--flag-stitching",
+                            "--source-max-dim",
+                            "1280",
+                            "--driving-multiplier",
+                            "1.0",
+                        ]
+
                     lp_run = subprocess.run(
                         lp_cmd,
                         cwd=LIVEPORTRAIT_DIR,
@@ -244,28 +277,43 @@ class VisualEngine:
                     },
                 )
 
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
+                ffmpeg_cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(rendered_raw),
+                ]
+                if rendered_raw != driving_path:
+                    # Preserve original driving audio track when LivePortrait video is silent
+                    ffmpeg_cmd += [
                         "-i",
-                        str(rendered_raw),
-                        "-vf",
-                        f"scale=-2:{height},fps=30,format=yuv420p",
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "fast",
-                        "-crf",
-                        "19",
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "192k",
-                        "-movflags",
-                        "+faststart",
-                        str(out_path),
-                    ],
+                        str(driving_path),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0?",
+                        "-shortest",
+                    ]
+                ffmpeg_cmd += [
+                    "-vf",
+                    f"scale=-2:{height},fps=30,format=yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "19",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    str(out_path),
+                ]
+
+                subprocess.run(
+                    ffmpeg_cmd,
                     check=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,

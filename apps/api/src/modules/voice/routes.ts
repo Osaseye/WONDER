@@ -28,6 +28,45 @@ const convertSchema = z.object({
   projectId: z.string().uuid().optional(),
 });
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type AdminClient = NonNullable<ReturnType<typeof getSupabaseAdmin>>;
+
+/** Resolve an owned asset UUID to its Cloudflare R2 object key. */
+async function resolveAssetR2Key(
+  supabase: AdminClient | null,
+  assetId: string,
+  userId: string
+): Promise<string | undefined> {
+  if (!supabase || !UUID_REGEX.test(assetId)) return undefined;
+  const { data } = await supabase
+    .from('assets')
+    .select('r2_key')
+    .eq('id', assetId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  return (data?.r2_key as string | undefined) ?? undefined;
+}
+
+/** Resolve a cloned voice UUID to its reference audio R2 key. */
+async function resolveVoiceReferenceR2Key(
+  supabase: AdminClient | null,
+  voiceId: string,
+  userId: string
+): Promise<string | undefined> {
+  if (!supabase || !UUID_REGEX.test(voiceId)) return undefined;
+  const { data: voice } = await supabase
+    .from('voices')
+    .select('reference_asset_id')
+    .eq('id', voiceId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  const refAssetId = voice?.reference_asset_id as string | undefined;
+  if (!refAssetId) return undefined;
+  return resolveAssetR2Key(supabase, refAssetId, userId);
+}
+
 export async function voiceRoutes(app: FastifyInstance) {
   app.get('/profiles', { preHandler: [requireAuth] }, async (request, reply) => {
     const user = request.authUser!;
@@ -53,11 +92,20 @@ export async function voiceRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    const referenceR2Key = await resolveVoiceReferenceR2Key(
+      getSupabaseAdmin(),
+      parsed.data.voiceId,
+      user.id
+    );
+
     const job = await createAndDispatchJob({
       userId: user.id,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_tts',
-      inputPayload: parsed.data,
+      inputPayload: {
+        ...parsed.data,
+        ...(referenceR2Key ? { referenceR2Key } : {}),
+      },
     });
 
     return reply.status(202).send({ job });
@@ -71,6 +119,11 @@ export async function voiceRoutes(app: FastifyInstance) {
 
     const user = request.authUser!;
     const supabase = getSupabaseAdmin();
+    const referenceR2Key = await resolveAssetR2Key(
+      supabase,
+      parsed.data.referenceAssetId,
+      user.id
+    );
 
     if (supabase) {
       const { data: voice, error } = await supabase
@@ -94,7 +147,11 @@ export async function voiceRoutes(app: FastifyInstance) {
       const job = await createAndDispatchJob({
         userId: user.id,
         type: 'voice_clone',
-        inputPayload: { ...parsed.data, voiceProfileId: voice.id },
+        inputPayload: {
+          ...parsed.data,
+          voiceProfileId: voice.id,
+          ...(referenceR2Key ? { referenceR2Key } : {}),
+        },
       });
 
       return reply.status(202).send({ voice, job });
@@ -103,7 +160,10 @@ export async function voiceRoutes(app: FastifyInstance) {
     const job = await createAndDispatchJob({
       userId: user.id,
       type: 'voice_clone',
-      inputPayload: parsed.data,
+      inputPayload: {
+        ...parsed.data,
+        ...(referenceR2Key ? { referenceR2Key } : {}),
+      },
     });
     return reply.status(202).send({ job, mode: 'dev-fallback' });
   });
@@ -115,11 +175,21 @@ export async function voiceRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    const [sourceR2Key, targetReferenceR2Key] = await Promise.all([
+      resolveAssetR2Key(supabase, parsed.data.sourceAssetId, user.id),
+      resolveVoiceReferenceR2Key(supabase, parsed.data.targetVoiceId, user.id),
+    ]);
+
     const job = await createAndDispatchJob({
       userId: user.id,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_convert',
-      inputPayload: parsed.data,
+      inputPayload: {
+        ...parsed.data,
+        ...(sourceR2Key ? { sourceR2Key } : {}),
+        ...(targetReferenceR2Key ? { targetReferenceR2Key } : {}),
+      },
     });
 
     return reply.status(202).send({ job });

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CaretDown,
@@ -22,7 +22,9 @@ import { StudioAssistant } from '@/components/studio/StudioAssistant';
 import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import { TokensModal } from '@/components/studio/TokensModal';
-import { wonderApi } from '@/services/api';
+import { getSupabaseClient } from '@/lib/supabase';
+import { useTokenRealtime } from '@/hooks/useTokenRealtime';
+import { uploadFileToR2, wonderApi } from '@/services/api';
 import {
   TOKEN_COSTS,
   WONDER_PLANS,
@@ -59,7 +61,7 @@ export const StudioPage: React.FC = () => {
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('tts');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openSheet, setOpenSheet] = useState<OpenSheet>('none');
-  const [dockVisible, setDockVisible] = useState(true);
+  const [dockVisible, setDockVisible] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
 
   // Voices & delivery controls
@@ -88,20 +90,25 @@ export const StudioPage: React.FC = () => {
   const [cloneSeconds, setCloneSeconds] = useState(0);
   const [cloneReady, setCloneReady] = useState(false);
   const [cloneFile, setCloneFile] = useState<string | null>(null);
+  const [cloneFileObj, setCloneFileObj] = useState<File | null>(null);
   const cloneInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordedChunksRef = useRef<BlobPart[]>([]);
 
   // Convert state
   const [convertFile, setConvertFile] = useState<string | null>(null);
+  const [convertFileObj, setConvertFileObj] = useState<File | null>(null);
   const convertInputRef = useRef<HTMLInputElement | null>(null);
 
   // Renders & transport
   const [renders, setRenders] = useState<StudioRender[]>(INITIAL_RENDERS);
   const [visualRenders, setVisualRenders] = useState<VisualRender[]>(INITIAL_VISUAL_RENDERS);
-  const [activeRenderId, setActiveRenderId] = useState<string>(INITIAL_RENDERS[0].id);
+  const [activeRenderId, setActiveRenderId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [charsUsed, setCharsUsed] = useState(2400);
 
   // Live Token Economy & Billing State
+  const [userId, setUserId] = useState<string | null>(null);
   const [tokenBalance, setTokenBalance] = useState<number>(50);
   const [planTier, setPlanTier] = useState<PlanTier>('starter');
   const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([
@@ -119,8 +126,16 @@ export const StudioPage: React.FC = () => {
     actionLabel: string;
   } | null>(null);
 
-  // Load live balance & ledger from apps/api when available
+  // Load authenticated user, live balance, ledger, and cloned voice profiles
   useEffect(() => {
+    const sb = getSupabaseClient();
+    if (sb) {
+      sb.auth
+        .getUser()
+        .then(({ data }) => setUserId(data.user?.id ?? null))
+        .catch(() => {});
+    }
+
     wonderApi
       .getBillingBalance()
       .then((res) => {
@@ -141,7 +156,54 @@ export const StudioPage: React.FC = () => {
       .catch(() => {
         // Keep starter 50-token local state when unauthenticated or offline
       });
+
+    wonderApi
+      .listVoiceProfiles()
+      .then((res) => {
+        const custom: StudioVoice[] = (res.voices ?? [])
+          .filter((v) => v.is_custom)
+          .map((v) => ({
+            id: v.id,
+            name: v.name,
+            accent: v.accent,
+            style: v.style,
+            isCustom: true,
+          }));
+        if (custom.length > 0) {
+          setVoices((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            return [...custom.filter((c) => !seen.has(c.id)), ...prev];
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const handleRealtimeBalance = useCallback(
+    (update: { creditsRemaining?: number; tier?: PlanTier }) => {
+      if (typeof update.creditsRemaining === 'number') {
+        setTokenBalance(update.creditsRemaining);
+      }
+      if (update.tier) {
+        setPlanTier(update.tier);
+      }
+    },
+    []
+  );
+
+  const handleRealtimeTransaction = useCallback((tx: TokenTransaction) => {
+    setTokenTransactions((prev) =>
+      prev.some((existing) => existing.id === tx.id)
+        ? prev
+        : [tx, ...prev.slice(0, 24)]
+    );
+  }, []);
+
+  useTokenRealtime({
+    userId,
+    onBalanceUpdate: handleRealtimeBalance,
+    onTransactionInsert: handleRealtimeTransaction,
+  });
 
   const consumeTokens = (cost: number, actionLabel: string): boolean => {
     if (tokenBalance < cost) {
@@ -220,24 +282,102 @@ export const StudioPage: React.FC = () => {
   };
 
   const selectedVoice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
-  const activeRender = renders.find((r) => r.id === activeRenderId) ?? renders[0];
+  const activeRender = activeRenderId
+    ? renders.find((r) => r.id === activeRenderId) ?? null
+    : null;
   const estDurationSec = Math.max(1, Math.round(script.trim().length / 13));
   const ttsTokenCost = getTtsTokenCost(script);
 
+  const stopMicRecording = useCallback(() => {
+    setCloneRecording(false);
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+  }, []);
+
+  const startMicRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('Microphone unavailable', {
+        description: 'Upload a WAV or MP3 reference clip instead.',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      recordedChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+        const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+        const recordedFile = new File([blob], `voice-sample-${Date.now()}.${ext}`, {
+          type: mimeType,
+        });
+        setCloneFileObj(recordedFile);
+        setCloneFile(recordedFile.name);
+        setCloneReady(true);
+      };
+      mediaRecorderRef.current = recorder;
+      setCloneFile(null);
+      setCloneFileObj(null);
+      setCloneReady(false);
+      setCloneSeconds(0);
+      recorder.start();
+      setCloneRecording(true);
+    } catch {
+      toast('Microphone permission denied', {
+        description: 'Allow mic access or upload an audio clip instead.',
+      });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
   useEffect(() => {
     if (!cloneRecording) return;
+    let elapsed = 0;
     const id = window.setInterval(() => {
-      setCloneSeconds((prev) => {
-        if (prev >= 10) {
-          setCloneRecording(false);
-          setCloneReady(true);
-          return 10;
-        }
-        return prev + 1;
-      });
+      elapsed += 1;
+      setCloneSeconds(elapsed);
+      if (elapsed >= 10) {
+        window.clearInterval(id);
+        stopMicRecording();
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [cloneRecording]);
+  }, [cloneRecording, stopMicRecording]);
+
+  const pollAudioJobUrl = async (jobId: string, fallbackError: string): Promise<string | null> => {
+    for (let attempt = 0; attempt < 25; attempt++) {
+      await new Promise((r) => window.setTimeout(r, 1000));
+      const polled = await wonderApi.getJob(jobId);
+      const outputUrl = polled.job.outputUrl ?? polled.job.output_url ?? null;
+      const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
+      if (polled.job.status === 'completed' && outputUrl) {
+        return outputUrl;
+      }
+      if (polled.job.status === 'failed') {
+        throw new Error(errorMsg || fallbackError);
+      }
+      if (attempt >= 1 && !outputUrl && polled.job.status === 'processing') {
+        // Exit poll early if running against local mock adapter
+        const step = polled.job.stepMessage ?? polled.job.step_message ?? '';
+        if (step.toLowerCase().includes('mock')) break;
+      }
+    }
+    return null;
+  };
 
   const handleGenerateTts = async () => {
     const trimmed = script.trim();
@@ -265,23 +405,7 @@ export const StudioPage: React.FC = () => {
         expressiveness,
         format,
       });
-
-      // Poll up to 15s for real Modal GPU worker output from Cloudflare R2
-      for (let attempt = 0; attempt < 15; attempt++) {
-        await new Promise((r) => window.setTimeout(r, 1000));
-        const polled = await wonderApi.getJob(job.id);
-        if (polled.job.status === 'completed' && polled.job.outputUrl) {
-          resolvedAudioUrl = polled.job.outputUrl;
-          break;
-        }
-        if (polled.job.status === 'failed') {
-          throw new Error(polled.job.errorMessage || 'Voice synthesis failed');
-        }
-        if (attempt >= 1 && !polled.job.outputUrl && polled.job.status === 'processing') {
-          // If still on local mock adapter, exit poll cleanly after 2s
-          break;
-        }
-      }
+      resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice synthesis failed');
     } catch {
       // Fall back gracefully to local studio preview when API/Modal is offline
     }
@@ -303,7 +427,6 @@ export const StudioPage: React.FC = () => {
     };
     setRenders((prev) => [newRender, ...prev]);
     setActiveRenderId(newRender.id);
-    setCharsUsed((prev) => prev + trimmed.length);
     setGenerating(false);
     setDockVisible(true);
     setIsPlaying(true);
@@ -312,7 +435,7 @@ export const StudioPage: React.FC = () => {
     });
   };
 
-  const handleSaveClone = () => {
+  const handleSaveClone = async () => {
     const name = cloneName.trim();
     if (!name) {
       toast('Name your voice profile', {
@@ -320,7 +443,7 @@ export const StudioPage: React.FC = () => {
       });
       return;
     }
-    if (!cloneReady && !cloneFile) {
+    if (!cloneFileObj && !cloneReady && !cloneFile) {
       toast('Add a reference sample', {
         description: 'Record a 10-second sample or upload an audio clip first.',
       });
@@ -331,10 +454,36 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
+    setGenerating(true);
+    const accent = profile.languages?.[0] ?? 'Nigerian English';
+    let createdVoiceId = `custom-${Date.now()}`;
+    let normalizedViaGpu = false;
+
+    try {
+      if (cloneFileObj) {
+        const asset = await uploadFileToR2(cloneFileObj, {
+          kind: 'audio',
+          originStudio: 'voice',
+        });
+        const res = await wonderApi.requestVoiceClone({
+          name,
+          accent,
+          referenceAssetId: asset.id,
+          consentConfirmed: true,
+        });
+        if (res.voice?.id) {
+          createdVoiceId = res.voice.id;
+        }
+        normalizedViaGpu = true;
+      }
+    } catch {
+      // Allow local fallback voice entry if unauthenticated or offline
+    }
+
     const newVoice: StudioVoice = {
-      id: `custom-${Date.now()}`,
+      id: createdVoiceId,
       name,
-      accent: profile.languages?.[0] ?? 'Custom',
+      accent,
       style: 'Consent-Verified Clone',
       isCustom: true,
     };
@@ -343,14 +492,19 @@ export const StudioPage: React.FC = () => {
     setCloneName('');
     setCloneReady(false);
     setCloneFile(null);
+    setCloneFileObj(null);
     setCloneSeconds(0);
+    setGenerating(false);
     setVoiceMode('tts');
-    toast.success('Voice profile created', {
-      description: `${name} is now active in Voice Studio.`,
-    });
+    toast.success(
+      normalizedViaGpu ? 'Voice profile cloning on GPU' : 'Voice profile created',
+      {
+        description: `${name} is now active in Voice Studio.`,
+      }
+    );
   };
 
-  const handleConvertVoice = () => {
+  const handleConvertVoice = async () => {
     if (!convertFile) {
       toast('Select a source recording', {
         description: 'Upload a vocal take to convert.',
@@ -364,28 +518,49 @@ export const StudioPage: React.FC = () => {
 
     setOpenSheet('none');
     setGenerating(true);
-    window.setTimeout(() => {
-      const newRender: StudioRender = {
-        id: `convert-${Date.now()}`,
-        title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
-        voiceName: selectedVoice.name,
-        mode: 'Convert',
-        durationSec: 16,
-        format,
-        createdAt: 'Just now',
-        bars: Array.from({ length: 24 }, (_, idx) =>
-          Math.round(32 + ((idx * 29 + 19) % 60))
-        ),
-      };
-      setRenders((prev) => [newRender, ...prev]);
-      setActiveRenderId(newRender.id);
-      setGenerating(false);
-      setDockVisible(true);
-      setIsPlaying(true);
-      toast.success('Voice converted', {
+
+    let resolvedAudioUrl: string | null = null;
+    try {
+      if (convertFileObj) {
+        const uploaded = await uploadFileToR2(convertFileObj, {
+          kind: 'audio',
+          originStudio: 'voice',
+        });
+        const { job } = await wonderApi.requestVoiceConvert({
+          sourceAssetId: uploaded.id,
+          targetVoiceId: selectedVoice.id,
+          format,
+        });
+        resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice conversion failed');
+      }
+    } catch {
+      // Fall back cleanly if offline or unauthenticated
+    }
+
+    const newRender: StudioRender = {
+      id: `convert-${Date.now()}`,
+      title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
+      voiceName: selectedVoice.name,
+      mode: 'Convert',
+      durationSec: 16,
+      format,
+      createdAt: 'Just now',
+      audioUrl: resolvedAudioUrl,
+      bars: Array.from({ length: 24 }, (_, idx) =>
+        Math.round(32 + ((idx * 29 + 19) % 60))
+      ),
+    };
+    setRenders((prev) => [newRender, ...prev]);
+    setActiveRenderId(newRender.id);
+    setGenerating(false);
+    setDockVisible(true);
+    setIsPlaying(true);
+    toast.success(
+      resolvedAudioUrl ? 'Voice converted on GPU' : 'Voice converted',
+      {
         description: `Transferred to ${selectedVoice.name} (${format}).`,
-      });
-    }, 600);
+      }
+    );
   };
 
   const handleUpgrade = () => {
@@ -700,13 +875,9 @@ export const StudioPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       if (cloneRecording) {
-                        setCloneRecording(false);
-                        if (cloneSeconds >= 2) setCloneReady(true);
+                        stopMicRecording();
                       } else {
-                        setCloneFile(null);
-                        setCloneReady(false);
-                        setCloneSeconds(0);
-                        setCloneRecording(true);
+                        startMicRecording();
                       }
                     }}
                     className={`flex-1 py-2.5 px-4 rounded-full text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 ${
@@ -738,9 +909,10 @@ export const StudioPage: React.FC = () => {
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) {
-                        setCloneRecording(false);
+                        if (cloneRecording) stopMicRecording();
                         setCloneReady(false);
                         setCloneFile(f.name);
+                        setCloneFileObj(f);
                       }
                     }}
                   />
@@ -759,7 +931,7 @@ export const StudioPage: React.FC = () => {
                   <div className="py-2.5 border-y border-line flex items-center justify-between text-xs">
                     <span className="inline-flex items-center gap-2 font-medium text-ink">
                       <Check weight="bold" className="w-3.5 h-3.5" />
-                      {cloneFile ? `Uploaded: ${cloneFile}` : `Captured ${cloneSeconds}s sample`}
+                      {cloneFile ? `Ready: ${cloneFile}` : `Captured ${cloneSeconds}s sample`}
                     </span>
                     <span className="font-mono text-ink-muted">READY</span>
                   </div>
@@ -768,10 +940,13 @@ export const StudioPage: React.FC = () => {
                 <div>
                   <button
                     type="button"
+                    disabled={generating}
                     onClick={handleSaveClone}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors tactile-press"
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
                   >
-                    Save Voice Profile · {TOKEN_COSTS.voiceClone} tokens
+                    {generating
+                      ? 'Saving Voice...'
+                      : `Save Voice Profile · ${TOKEN_COSTS.voiceClone} tokens`}
                   </button>
                 </div>
               </div>
@@ -796,7 +971,10 @@ export const StudioPage: React.FC = () => {
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) setConvertFile(f.name);
+                    if (f) {
+                      setConvertFile(f.name);
+                      setConvertFileObj(f);
+                    }
                   }}
                 />
 
@@ -1018,7 +1196,7 @@ export const StudioPage: React.FC = () => {
       <StudioLibraryDrawer
         open={libraryOpen}
         onClose={() => setLibraryOpen(false)}
-        voices={voices}
+        voices={voices.filter((v) => v.isCustom)}
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={setSelectedVoiceId}
         onStartNewClone={() => {
@@ -1033,9 +1211,35 @@ export const StudioPage: React.FC = () => {
           setIsPlaying(true);
           setLibraryOpen(false);
         }}
+        onPlayCreationAudio={({ id, title, outputUrl }) => {
+          const existing = renders.find((r) => r.id === id);
+          if (!existing) {
+            setRenders((prev) => [
+              {
+                id,
+                title,
+                voiceName: 'R2 Master',
+                mode: 'TTS',
+                durationSec: 20,
+                format: 'WAV 48kHz',
+                createdAt: 'Saved',
+                audioUrl: outputUrl,
+                bars: Array.from({ length: 24 }, (_, idx) =>
+                  Math.round(30 + ((idx * 31 + 17) % 62))
+                ),
+              },
+              ...prev,
+            ]);
+          }
+          setEngine('voice');
+          setActiveRenderId(id);
+          setDockVisible(true);
+          setIsPlaying(true);
+          setLibraryOpen(false);
+        }}
         roleLabel={profile.role ?? 'Creator'}
-        charsUsed={charsUsed}
-        charsLimit={10000}
+        planTier={planTier}
+        tokenBalance={tokenBalance}
         onUpgradeClick={handleUpgrade}
       />
 
@@ -1073,8 +1277,8 @@ export const StudioPage: React.FC = () => {
         }}
       />
 
-      {/* Bottom Transport Dock (Voice Studio only) */}
-      {engine === 'voice' && dockVisible && (
+      {/* Bottom Transport Dock (Voice Studio only, shown when playing a real render) */}
+      {engine === 'voice' && dockVisible && activeRender && (
         <StudioTransportDock
           key={activeRender.id}
           render={activeRender}

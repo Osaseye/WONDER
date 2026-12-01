@@ -37,6 +37,41 @@ export interface UploadedMediaAsset {
   kind: 'audio' | 'video' | 'image';
 }
 
+export interface JobRecord {
+  id: string;
+  type:
+    | 'voice_tts'
+    | 'voice_clone'
+    | 'voice_convert'
+    | 'visual_face'
+    | 'visual_body'
+    | 'create_mouth_sync'
+    | 'create_export';
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  progress_percent?: number;
+  progressPercent?: number;
+  step_message?: string | null;
+  stepMessage?: string | null;
+  output_url?: string | null;
+  outputUrl?: string | null;
+  error_message?: string | null;
+  errorMessage?: string | null;
+  token_cost?: number;
+  tokenCost?: number;
+  created_at?: string;
+  createdAt?: string;
+}
+
+export interface VoiceProfileRecord {
+  id: string;
+  name: string;
+  accent: string;
+  style: string;
+  is_custom: boolean;
+  consent_verified: boolean;
+  reference_asset_id?: string | null;
+}
+
 /**
  * Direct Browser -> Cloudflare R2 upload via presigned PUT URL from apps/api.
  */
@@ -125,6 +160,9 @@ export const wonderApi = {
     return apiRequest<{ assets: UploadedMediaAsset[] }>(`/api/v1/assets${suffix}`);
   },
 
+  listVoiceProfiles: () =>
+    apiRequest<{ voices: VoiceProfileRecord[] }>('/api/v1/voice/profiles'),
+
   requestVoiceTts: (payload: {
     script: string;
     voiceId: string;
@@ -132,10 +170,35 @@ export const wonderApi = {
     stability: number;
     expressiveness: number;
     format: 'WAV 48kHz' | 'MP3 320k';
-  }) => apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/tts', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  }),
+  }) =>
+    apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/tts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  requestVoiceClone: (payload: {
+    name: string;
+    accent: string;
+    referenceAssetId: string;
+    consentConfirmed: true;
+  }) =>
+    apiRequest<{ voice?: VoiceProfileRecord; job: { id: string; status: string } }>(
+      '/api/v1/voice/clone',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  requestVoiceConvert: (payload: {
+    sourceAssetId: string;
+    targetVoiceId: string;
+    format: 'WAV 48kHz' | 'MP3 320k';
+  }) =>
+    apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/convert', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   requestVisualGenerate: (payload: {
     scope: 'face' | 'body';
@@ -166,16 +229,9 @@ export const wonderApi = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  getJob: (jobId: string) =>
-    apiRequest<{
-      job: {
-        id: string;
-        status: string;
-        progressPercent?: number;
-        outputUrl?: string | null;
-        errorMessage?: string | null;
-      };
-    }>(`/api/v1/jobs/${jobId}`),
+  listJobs: () => apiRequest<{ jobs: JobRecord[] }>('/api/v1/jobs'),
+
+  getJob: (jobId: string) => apiRequest<{ job: JobRecord }>(`/api/v1/jobs/${jobId}`),
 
   getBillingBalance: () =>
     apiRequest<{

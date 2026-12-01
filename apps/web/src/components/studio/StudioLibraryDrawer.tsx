@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   X,
@@ -7,9 +7,14 @@ import {
   ArrowUpRight,
   SignOut,
   Check,
+  ArrowsClockwise,
+  FilmSlate,
+  Waveform,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { WONDER_PLANS, type PlanTier } from '@/data/billingConfig';
 import type { StudioRender, StudioVoice } from '@/data/studioVoices';
+import { wonderApi, type JobRecord } from '@/services/api';
 
 interface StudioLibraryDrawerProps {
   open: boolean;
@@ -19,12 +24,49 @@ interface StudioLibraryDrawerProps {
   onSelectVoice: (id: string) => void;
   onStartNewClone: () => void;
   renders: StudioRender[];
-  activeRenderId: string;
+  activeRenderId: string | null;
   onPlayRender: (id: string) => void;
+  onPlayCreationAudio: (job: {
+    id: string;
+    title: string;
+    outputUrl: string;
+  }) => void;
   roleLabel: string;
-  charsUsed: number;
-  charsLimit: number;
+  planTier: PlanTier;
+  tokenBalance: number;
   onUpgradeClick: () => void;
+}
+
+type StudioFilter = 'all' | 'voice' | 'visual' | 'create';
+
+const JOB_TYPE_LABELS: Record<JobRecord['type'], string> = {
+  voice_tts: 'Voice TTS',
+  voice_clone: 'Voice Clone',
+  voice_convert: 'Voice Convert',
+  visual_face: 'Face Transfer',
+  visual_body: 'Full-Body Transfer',
+  create_mouth_sync: 'AI Mouth-Sync',
+  create_export: 'Create Export',
+};
+
+function isVideoJob(type: JobRecord['type']): boolean {
+  return (
+    type === 'visual_face' ||
+    type === 'visual_body' ||
+    type === 'create_mouth_sync' ||
+    type === 'create_export'
+  );
+}
+
+function isAudioJob(type: JobRecord['type']): boolean {
+  return type === 'voice_tts' || type === 'voice_clone' || type === 'voice_convert';
+}
+
+function matchesFilter(type: JobRecord['type'], filter: StudioFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'voice') return type.startsWith('voice_');
+  if (filter === 'visual') return type.startsWith('visual_');
+  return type.startsWith('create_');
 }
 
 export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
@@ -37,16 +79,53 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   renders,
   activeRenderId,
   onPlayRender,
+  onPlayCreationAudio,
   roleLabel,
-  charsUsed,
-  charsLimit,
+  planTier,
+  tokenBalance,
   onUpgradeClick,
 }) => {
-  const [tab, setTab] = useState<'voices' | 'renders'>('voices');
+  const [tab, setTab] = useState<'creations' | 'voices' | 'renders'>('creations');
+  const [filter, setFilter] = useState<StudioFilter>('all');
+  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [expandedVideoJobId, setExpandedVideoJobId] = useState<string | null>(null);
+
+  const fetchCreations = useCallback(async () => {
+    setLoadingJobs(true);
+    try {
+      const res = await wonderApi.listJobs();
+      setJobs(res.jobs ?? []);
+    } catch {
+      // Keep existing list when offline or unauthenticated
+    } finally {
+      setLoadingJobs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    wonderApi
+      .listJobs()
+      .then((res) => {
+        if (active) setJobs(res.jobs ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 
-  const usagePct = Math.min(100, Math.round((charsUsed / charsLimit) * 100));
+  const currentPlan =
+    WONDER_PLANS.find((p) => p.id === planTier) ?? WONDER_PLANS[0];
+  const tokenMeterPct = Math.min(
+    100,
+    Math.round((tokenBalance / Math.max(1, currentPlan.monthlyTokens)) * 100)
+  );
+  const filteredJobs = jobs.filter((j) => matchesFilter(j.type, filter));
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end font-display">
@@ -59,51 +138,211 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       />
 
       {/* Spacious Slide-Over Panel (Zero visible scrollbar) */}
-      <aside className="w-full max-w-[440px] h-full bg-white border-l border-line shadow-studio-lg flex flex-col justify-between">
+      <aside className="w-full max-w-[460px] h-full bg-white border-l border-line shadow-studio-lg flex flex-col justify-between">
         {/* Top Bar */}
-        <div className="px-8 h-20 shrink-0 border-b border-line flex items-center justify-between">
+        <div className="px-6 sm:px-8 h-20 shrink-0 border-b border-line flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed">
-            <button
-              type="button"
-              onClick={() => setTab('voices')}
-              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                tab === 'voices'
-                  ? 'bg-white text-ink shadow-xs'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
-            >
-              My Voices ({voices.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('renders')}
-              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                tab === 'renders'
-                  ? 'bg-white text-ink shadow-xs'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
-            >
-              Renders ({renders.length})
-            </button>
+            {(
+              [
+                { id: 'creations', label: `Creations (${jobs.length})` },
+                { id: 'voices', label: `Voices (${voices.length})` },
+                { id: 'renders', label: `Session (${renders.length})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                  tab === item.id
+                    ? 'bg-white text-ink shadow-xs'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
 
           <button
             type="button"
             onClick={onClose}
             aria-label="Close library"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors shrink-0"
           >
             <X weight="bold" className="w-4 h-4" />
           </button>
         </div>
 
         {/* Airy Scrollable Drawer Body (Hidden Scrollbar) */}
-        <div className="flex-1 overflow-y-auto no-scrollbar px-8 py-7">
-          {tab === 'voices' ? (
+        <div className="flex-1 overflow-y-auto no-scrollbar px-6 sm:px-8 py-6">
+          {tab === 'creations' && (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 flex-wrap">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'voice', label: 'Voice' },
+                      { id: 'visual', label: 'Visual' },
+                      { id: 'create', label: 'Create' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFilter(f.id)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                        filter === f.id
+                          ? 'bg-ink text-white border-ink'
+                          : 'bg-white text-ink-secondary border-line hover:border-line-strong hover:text-ink'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={fetchCreations}
+                  disabled={loadingJobs}
+                  aria-label="Refresh creations"
+                  className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors disabled:opacity-50"
+                >
+                  <ArrowsClockwise
+                    weight="bold"
+                    className={`w-3.5 h-3.5 ${loadingJobs ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+
+              {loadingJobs && jobs.length === 0 ? (
+                <div className="py-12 text-center border-y border-line">
+                  <p className="text-xs font-mono text-ink-muted">
+                    Loading Cloudflare R2 creations...
+                  </p>
+                </div>
+              ) : filteredJobs.length === 0 ? (
+                <div className="py-12 text-center space-y-2 border-y border-line">
+                  <p className="text-sm font-semibold text-ink">
+                    No {filter === 'all' ? '' : `${filter} `}creations yet
+                  </p>
+                  <p className="text-xs text-ink-secondary max-w-[280px] mx-auto">
+                    Your Voice, Visual, and Create renders saved on Cloudflare R2 appear here for instant replay and download.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-line border-y border-line">
+                  {filteredJobs.map((job) => {
+                    const outUrl = job.output_url ?? job.outputUrl ?? null;
+                    const createdRaw = job.created_at ?? job.createdAt;
+                    const dateLabel = createdRaw
+                      ? new Date(createdRaw).toLocaleString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : 'Recent';
+                    const tokenCost = job.token_cost ?? job.tokenCost ?? 0;
+                    const isVideo = isVideoJob(job.type);
+                    const isAudio = isAudioJob(job.type);
+                    const expanded = expandedVideoJobId === job.id;
+
+                    return (
+                      <div key={job.id} className="py-4 space-y-2">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                                {isVideo ? (
+                                  <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted" />
+                                ) : (
+                                  <Waveform weight="bold" className="w-3.5 h-3.5 text-ink-muted" />
+                                )}
+                                {JOB_TYPE_LABELS[job.type] ?? job.type}
+                              </span>
+                              <span
+                                className={`font-mono text-[10px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full border ${
+                                  job.status === 'completed'
+                                    ? 'bg-ink text-white border-ink'
+                                    : job.status === 'failed'
+                                      ? 'bg-white text-ink-muted border-line-strong'
+                                      : 'bg-canvas-recessed text-ink border-line'
+                                }`}
+                              >
+                                {job.status}
+                              </span>
+                            </div>
+
+                            <div className="font-mono text-[11px] text-ink-muted">
+                              {dateLabel}
+                              {tokenCost > 0 ? ` · ${tokenCost} tokens` : ''}
+                            </div>
+                          </div>
+
+                          {job.status === 'completed' && outUrl && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(isAudio || isVideo) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isAudio) {
+                                      onPlayCreationAudio({
+                                        id: job.id,
+                                        title: JOB_TYPE_LABELS[job.type] ?? 'Audio Master',
+                                        outputUrl: outUrl,
+                                      });
+                                    } else {
+                                      setExpandedVideoJobId((prev) =>
+                                        prev === job.id ? null : job.id
+                                      );
+                                    }
+                                  }}
+                                  aria-label={isAudio ? 'Play audio master' : 'Preview video'}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
+                                >
+                                  <Play weight="fill" className="w-3 h-3" />
+                                  <span>{isAudio ? 'Play' : expanded ? 'Hide' : 'Preview'}</span>
+                                </button>
+                              )}
+
+                              <a
+                                href={outUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                download
+                                aria-label={`Download ${JOB_TYPE_LABELS[job.type]}`}
+                                className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                              >
+                                <DownloadSimple weight="bold" className="w-4 h-4" />
+                              </a>
+                            </div>
+                          )}
+                        </div>
+
+                        {expanded && outUrl && isVideo && (
+                          <video
+                            controls
+                            playsInline
+                            src={outUrl}
+                            className="w-full rounded-xl border border-line bg-black aspect-video mt-2"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'voices' && (
             <div className="space-y-6">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
-                  Available Voices
+                  Custom Cloned Voices
                 </span>
                 <button
                   type="button"
@@ -117,113 +356,159 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </button>
               </div>
 
-              <div className="divide-y divide-line border-y border-line">
-                {voices.map((voice) => {
-                  const selected = voice.id === selectedVoiceId;
-                  return (
-                    <button
-                      key={voice.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectVoice(voice.id);
-                        onClose();
-                      }}
-                      className="w-full py-5 flex items-center justify-between gap-4 text-left hover:opacity-75 transition-opacity"
-                    >
-                      <div className="space-y-1">
-                        <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
-                          <span>{voice.name}</span>
-                          {voice.isCustom && (
-                            <span className="font-mono text-[10px] text-ink-muted">
-                              CLONED
-                            </span>
-                          )}
+              {voices.length === 0 ? (
+                <div className="py-12 text-center space-y-3 border-y border-line">
+                  <p className="text-sm font-semibold text-ink">No saved voices yet</p>
+                  <p className="text-xs text-ink-secondary max-w-[260px] mx-auto">
+                    Clone a consent-verified voice profile to see it listed in your library.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onStartNewClone();
+                      onClose();
+                    }}
+                    className="inline-flex items-center px-4 py-2 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
+                  >
+                    + Clone a voice
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-line border-y border-line">
+                  {voices.map((voice) => {
+                    const selected = voice.id === selectedVoiceId;
+                    return (
+                      <button
+                        key={voice.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectVoice(voice.id);
+                          onClose();
+                        }}
+                        className="w-full py-5 flex items-center justify-between gap-4 text-left hover:opacity-75 transition-opacity"
+                      >
+                        <div className="space-y-1">
+                          <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
+                            <span>{voice.name}</span>
+                            {voice.isCustom && (
+                              <span className="font-mono text-[10px] text-ink-muted">
+                                CLONED
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-ink-secondary">
+                            {voice.accent} · {voice.style}
+                          </div>
                         </div>
-                        <div className="text-xs text-ink-secondary">
-                          {voice.accent} · {voice.style}
-                        </div>
-                      </div>
-                      {selected && (
-                        <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center shrink-0">
-                          <Check weight="bold" className="w-3.5 h-3.5" />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                        {selected && (
+                          <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center shrink-0">
+                            <Check weight="bold" className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          ) : (
+          )}
+
+          {tab === 'renders' && (
             <div className="space-y-6">
               <span className="block font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
-                Recent Watermarked Masters
+                Current Session Masters
               </span>
 
-              <div className="divide-y divide-line border-y border-line">
-                {renders.map((item) => {
-                  const active = item.id === activeRenderId;
-                  return (
-                    <div
-                      key={item.id}
-                      className="py-5 flex items-center justify-between gap-4"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onPlayRender(item.id)}
-                        className="flex items-center gap-4 min-w-0 text-left flex-1"
+              {renders.length === 0 ? (
+                <div className="py-12 text-center space-y-2 border-y border-line">
+                  <p className="text-sm font-semibold text-ink">No audio renders yet</p>
+                  <p className="text-xs text-ink-secondary max-w-[260px] mx-auto">
+                    Generate or convert a voice first, then click play here whenever you want to listen.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-line border-y border-line">
+                  {renders.map((item) => {
+                    const active = item.id === activeRenderId;
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-5 flex items-center justify-between gap-4"
                       >
-                        <span
-                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
-                            active
-                              ? 'bg-ink text-white border-ink'
-                              : 'bg-white text-ink border-line-strong'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => onPlayRender(item.id)}
+                          className="flex items-center gap-4 min-w-0 text-left flex-1"
                         >
-                          <Play weight="fill" className="w-3.5 h-3.5 ml-0.5" />
-                        </span>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="text-[15px] font-semibold text-ink truncate">
-                            {item.title}
+                          <span
+                            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                              active
+                                ? 'bg-ink text-white border-ink'
+                                : 'bg-white text-ink border-line-strong'
+                            }`}
+                          >
+                            <Play weight="fill" className="w-3.5 h-3.5 ml-0.5" />
+                          </span>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-[15px] font-semibold text-ink truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-xs text-ink-secondary truncate">
+                              {item.voiceName} · {item.format} · {item.createdAt}
+                            </div>
                           </div>
-                          <div className="text-xs text-ink-secondary truncate">
-                            {item.voiceName} · {item.format} · {item.createdAt}
-                          </div>
-                        </div>
-                      </button>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          toast.success('Export ready', {
-                            description: `Downloading ${item.title} (${item.format}).`,
-                          })
-                        }
-                        aria-label={`Download ${item.title}`}
-                        className="p-2.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
-                      >
-                        <DownloadSimple weight="bold" className="w-4 h-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
+                        {item.audioUrl ? (
+                          <a
+                            href={item.audioUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            download
+                            aria-label={`Download ${item.title}`}
+                            className="p-2.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                          >
+                            <DownloadSimple weight="bold" className="w-4 h-4" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              toast.success('Export ready', {
+                                description: `Downloading ${item.title} (${item.format}).`,
+                              })
+                            }
+                            aria-label={`Download ${item.title}`}
+                            className="p-2.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                          >
+                            <DownloadSimple weight="bold" className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Bottom Plan & Account Footer */}
-        <div className="px-8 py-6 border-t border-line space-y-4 bg-white">
+        <div className="px-6 sm:px-8 py-6 border-t border-line space-y-4 bg-white">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-ink">Starter · ₦0</span>
+              <span className="font-semibold text-ink">
+                {currentPlan.name} · {currentPlan.priceLabel}
+                {currentPlan.priceNgn > 0 ? '/mo' : ''}
+              </span>
               <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                {charsUsed.toLocaleString()} / {charsLimit.toLocaleString()} chars
+                {tokenBalance.toLocaleString()} tokens remaining
               </span>
             </div>
             <div className="h-[2px] w-full bg-line rounded-full overflow-hidden">
               <div
                 className="h-full bg-ink transition-all duration-300"
-                style={{ width: `${usagePct}%` }}
+                style={{ width: `${tokenMeterPct}%` }}
               />
             </div>
             <button
@@ -231,7 +516,11 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
               onClick={onUpgradeClick}
               className="w-full inline-flex items-center justify-between text-xs font-semibold text-ink hover:opacity-75 transition-opacity pt-1"
             >
-              <span>Upgrade to Creator · ₦15,000/mo</span>
+              <span>
+                {planTier === 'starter'
+                  ? 'Upgrade to Creator · ₦18,000/mo'
+                  : 'Buy Top-Up Pack'}
+              </span>
               <ArrowUpRight weight="bold" className="w-3.5 h-3.5" />
             </button>
           </div>
