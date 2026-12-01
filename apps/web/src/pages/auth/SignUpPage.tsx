@@ -36,12 +36,11 @@ export const SignUpPage: React.FC = () => {
     setSubmitting(true);
     const supabase = getSupabaseClient();
     if (supabase) {
-      const { data, error: signUpErr } = await supabase.auth.signUp({
+      const { error: signUpErr } = await supabase.auth.signUp({
         email: email.trim(),
         password,
         options: {
           data: { full_name: name.trim() },
-          emailRedirectTo: `${window.location.origin}/onboarding`,
         },
       });
       setSubmitting(false);
@@ -49,30 +48,19 @@ export const SignUpPage: React.FC = () => {
         setError(signUpErr.message);
         return;
       }
-      if (data.session) {
-        toast.success('Account created', {
-          description: 'Let’s configure your WONDER studio workspace.',
-        });
-        navigate('/onboarding');
-      } else {
-        toast.success('Verification code sent', {
-          description: `Check ${email.trim()} to confirm your account.`,
-        });
-        navigate('/verify-otp', {
-          state: { email: email.trim(), flow: 'signup' },
-        });
-      }
+      toast.success('Account created', {
+        description: 'Let’s configure your WONDER studio workspace.',
+      });
+      navigate('/onboarding');
       return;
     }
 
     window.setTimeout(() => {
       setSubmitting(false);
-      toast.success('Verification code sent', {
-        description: `We sent a 6-digit code to ${email.trim()}.`,
+      toast.success('Account created', {
+        description: 'Let’s configure your WONDER studio workspace.',
       });
-      navigate('/verify-otp', {
-        state: { email: email.trim(), flow: 'signup' },
-      });
+      navigate('/onboarding');
     }, 550);
   };
 

@@ -25,6 +25,9 @@ const envSchema = z.object({
   // Pluggable GPU Inference Provider
   INFERENCE_PROVIDER: z.enum(['mock', 'modal', 'fal']).default('mock'),
   MODAL_ENDPOINT_URL: z.string().url().optional(),
+  MODAL_VOICE_ENDPOINT_URL: z.string().url().optional(),
+  MODAL_VISUAL_ENDPOINT_URL: z.string().url().optional(),
+  MODAL_CREATE_ENDPOINT_URL: z.string().url().optional(),
   MODAL_AUTH_TOKEN: z.string().optional(),
   FAL_KEY: z.string().optional(),
   WORKER_WEBHOOK_SECRET: z.string().default('wonder-dev-webhook-secret'),

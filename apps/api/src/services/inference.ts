@@ -21,13 +21,24 @@ export interface DispatchJobResult {
  * - Phase 2 (`modal`): dispatches to your serverless Modal Python/PyTorch GPU endpoints ($30/mo free tier).
  * - Phase 2 (`fal`): optional managed API fallback for instant LivePortrait / TTS / Lip-Sync.
  */
+function resolveModalBaseUrl(type: JobType): string | undefined {
+  if (type.startsWith('voice_')) {
+    return env.MODAL_VOICE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
+  }
+  if (type.startsWith('visual_')) {
+    return env.MODAL_VISUAL_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
+  }
+  return env.MODAL_CREATE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
+}
+
 export async function dispatchInferenceJob(
   req: DispatchJobRequest
 ): Promise<DispatchJobResult> {
   const webhookUrl = `${env.API_PUBLIC_URL.replace(/\/$/, '')}/api/v1/jobs/${req.jobId}/webhook`;
 
-  if (env.INFERENCE_PROVIDER === 'modal' && env.MODAL_ENDPOINT_URL) {
-    const res = await fetch(`${env.MODAL_ENDPOINT_URL.replace(/\/$/, '')}/${req.type}`, {
+  const modalBaseUrl = resolveModalBaseUrl(req.type);
+  if (env.INFERENCE_PROVIDER === 'modal' && modalBaseUrl) {
+    const res = await fetch(`${modalBaseUrl.replace(/\/$/, '')}/${req.type}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

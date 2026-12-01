@@ -112,9 +112,7 @@ def _notify_webhook(
 
 @app.cls(
     image=voice_image,
-    cpu=4.0,
-    memory=4096,
-    # gpu="T4",  # Optional: switch to T4 GPU once a payment method is added on Modal
+    gpu="T4",
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
     scaledown_window=120,
 )
