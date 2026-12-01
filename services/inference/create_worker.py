@@ -1,5 +1,5 @@
-"""
-WONDER CreateEngine — Serverless FFmpeg Compositor & AI Mouth-Sync Worker on Modal
+﻿"""
+WONDER CreateEngine â€” Serverless FFmpeg Compositor & AI Mouth-Sync Worker on Modal
 Handles:
   - POST /create_export  (Multi-lane V1/V2/A1/A2 FFmpeg stitch, aspect crop, 1080p/4K MP4 -> R2)
   - POST /mouth_sync     (T4 GPU audio-to-mouth cadence alignment -> MP4 -> R2)
@@ -24,14 +24,21 @@ app = modal.App("wonder-create-engine")
 weights_vol = modal.Volume.from_name("wonder-model-weights", create_if_missing=True)
 WEIGHTS_DIR = "/weights"
 
+LATENTSYNC_DIR = "/opt/LatentSync"
+
 create_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg")
+    .apt_install("ffmpeg", "git", "libgl1", "libglib2.0-0", "libsm6", "libxext6")
     .pip_install(
         "boto3>=1.35.0",
         "httpx>=0.27.0",
         "fastapi[standard]>=0.115.0",
     )
+    .run_commands(
+        f"git clone --depth 1 https://github.com/bytedance/LatentSync.git {LATENTSYNC_DIR}",
+        f"pip install -r {LATENTSYNC_DIR}/requirements.txt",
+    )
+    .env({"HF_HOME": "/weights/hf", "PYTHONPATH": LATENTSYNC_DIR})
 )
 
 RESOLUTION_MAP: dict[tuple[str, str], tuple[int, int]] = {
@@ -265,6 +272,38 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
         raise
 
 
+def _run_latentsync(video: Path, audio: Path, out: Path, steps: int = 20) -> None:
+    """Run ByteDance LatentSync-1.5 lip-sync using weights cached on the volume."""
+    cached = Path(WEIGHTS_DIR) / "latentsync"
+    ckpt_dir = Path(LATENTSYNC_DIR) / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    unet = cached / "latentsync_unet.pt"
+    whisper = cached / "whisper" / "tiny.pt"
+    if not unet.exists() or not whisper.exists():
+        raise FileNotFoundError("LatentSync weights missing from /weights/latentsync")
+
+    (ckpt_dir / "whisper").mkdir(exist_ok=True)
+    for link, target in ((ckpt_dir / "latentsync_unet.pt", unet), (ckpt_dir / "whisper" / "tiny.pt", whisper)):
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)
+
+    cmd = [
+        "python", "-m", "scripts.inference",
+        "--unet_config_path", "configs/unet/stage2.yaml",
+        "--inference_ckpt_path", "checkpoints/latentsync_unet.pt",
+        "--inference_steps", str(max(10, min(steps, 50))),
+        "--guidance_scale", "1.5",
+        "--video_path", str(video),
+        "--audio_path", str(audio),
+        "--video_out_path", str(out),
+    ]
+    proc = subprocess.run(cmd, cwd=LATENTSYNC_DIR, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.exists():
+        raise RuntimeError((proc.stderr or proc.stdout)[-400:])
+    weights_vol.commit()  # persist any HF cache (e.g. sd-vae) for fast cold starts
+
+
 @app.function(
     image=create_image,
     gpu="T4",
@@ -303,33 +342,30 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
             if video_key and audio_key:
                 v_path = _download_r2_key(str(video_key), tmp / "input.mp4")
                 a_path = _download_r2_key(str(audio_key), tmp / "voice.wav")
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-i",
-                        str(v_path),
-                        "-i",
-                        str(a_path),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "1:a:0",
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "fast",
-                        "-c:a",
-                        "aac",
-                        "-shortest",
-                        "-movflags",
-                        "+faststart",
-                        str(out_path),
-                    ],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
+                try:
+                    _run_latentsync(v_path, a_path, out_path, int(data.get("inferenceSteps", 20)))
+                except Exception as exc:  # graceful fallback: plain A/V mux
+                    print(f"[WONDER CreateEngine] LatentSync failed, falling back to mux: {exc}")
+                    _notify_webhook(
+                        webhook_url,
+                        webhook_secret,
+                        {
+                            "status": "processing",
+                            "progressPercent": 70,
+                            "stepMessage": "Mouth-Sync model unavailable for this clip; muxing audio",
+                        },
+                    )
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-i", str(v_path), "-i", str(a_path),
+                            "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "libx264", "-preset", "fast", "-c:a", "aac",
+                            "-shortest", "-movflags", "+faststart", str(out_path),
+                        ],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
                 output_url = _upload_video_to_r2(out_path, user_id, job_id, "mouth-sync")
             else:
                 output_url = None
