@@ -1,66 +1,8 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Check } from '@phosphor-icons/react';
+import { Check, Coins } from '@phosphor-icons/react';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
-
-interface Plan {
-  name: string;
-  price: string;
-  period?: string;
-  note?: string;
-  summary: string;
-  features: string[];
-  ctaLabel: string;
-  ctaTo: string;
-  highlighted?: boolean;
-}
-
-const PLANS: Plan[] = [
-  {
-    name: 'Starter',
-    price: '₦0',
-    period: '/month',
-    summary: 'Explore Voice Studio and test text-to-speech workflows.',
-    features: [
-      'Voice Studio soft-launch access',
-      'Standard text-to-speech synthesis',
-      'AudioSeal watermark verification',
-      'Personal project workspace',
-    ],
-    ctaLabel: 'Start Free',
-    ctaTo: '/signup',
-  },
-  {
-    name: 'Creator',
-    price: '₦15,000',
-    period: '/month',
-    note: 'Most popular',
-    summary: 'For independent creators, podcasters, and voiceover artists.',
-    features: [
-      'Priority GPU inference queue',
-      'Consent-verified voice cloning',
-      'Voice conversion & lossless exports',
-      'Early access to Visual Studio (Phase 3)',
-    ],
-    ctaLabel: 'Choose Creator',
-    ctaTo: '/signup',
-    highlighted: true,
-  },
-  {
-    name: 'Studio',
-    price: '₦65,000',
-    period: '/month',
-    summary: 'For production teams, agencies, and commercial studios.',
-    features: [
-      'Dedicated inference workers',
-      'Shared team voice & asset libraries',
-      'Commercial broadcast provenance controls',
-      'Direct engineering onboarding',
-    ],
-    ctaLabel: 'Choose Studio',
-    ctaTo: '/signup',
-  },
-];
+import { WONDER_PLANS, WONDER_TOPUP_PACKS } from '@/data/billingConfig';
 
 export const PricingSection: React.FC = () => {
   return (
@@ -76,14 +18,15 @@ export const PricingSection: React.FC = () => {
             Simple pricing in Naira.
           </h2>
           <p className="text-base sm:text-lg text-ink-secondary leading-relaxed">
-            Start in Voice Studio for free and scale your production capacity whenever you are ready.
+            Uploads and timeline editing are always free. Pay only for GPU renders with monthly token plans or Pay-As-You-Go Naira top-ups via Paystack.
           </p>
         </div>
 
+        {/* 3 Monthly Subscription Tiers */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-12 lg:gap-14">
-          {PLANS.map((plan) => (
+          {WONDER_PLANS.map((plan) => (
             <div
-              key={plan.name}
+              key={plan.id}
               className={`pt-8 flex flex-col justify-between gap-10 border-t ${
                 plan.highlighted ? 'border-t-2 border-ink' : 'border-line'
               }`}
@@ -93,20 +36,26 @@ export const PricingSection: React.FC = () => {
                   <h3 className="text-xl font-bold tracking-[-0.02em] text-ink">
                     {plan.name}
                   </h3>
-                  {plan.note && (
+                  {plan.badge && (
                     <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-ink">
-                      {plan.note}
+                      {plan.badge}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-baseline gap-1.5 mb-3">
+                <div className="flex items-baseline gap-1.5 mb-2">
                   <span className="text-4xl lg:text-[2.75rem] font-bold tracking-[-0.03em] text-ink tabular-nums">
-                    {plan.price}
+                    {plan.priceLabel}
                   </span>
-                  {plan.period && (
-                    <span className="text-sm text-ink-muted">{plan.period}</span>
-                  )}
+                  <span className="text-sm text-ink-muted">{plan.period}</span>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-ink mb-4">
+                  <Coins weight="bold" className="w-3.5 h-3.5" />
+                  <span>
+                    {plan.monthlyTokens.toLocaleString()} tokens
+                    {plan.id === 'starter' ? ' welcome grant' : ' / month'}
+                  </span>
                 </div>
 
                 <p className="text-sm text-ink-secondary leading-relaxed mb-8">
@@ -130,17 +79,60 @@ export const PricingSection: React.FC = () => {
               </div>
 
               <Link
-                to={plan.ctaTo}
+                to="/signup"
                 className={`w-full inline-flex items-center justify-center py-3 px-5 rounded-full text-sm font-semibold transition-colors tactile-press whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 ${
                   plan.highlighted
                     ? 'bg-ink hover:bg-accent-hover text-white'
                     : 'bg-white hover:bg-canvas-recessed text-ink border border-line-strong'
                 }`}
               >
-                {plan.ctaLabel}
+                {plan.id === 'starter' ? 'Start Free' : `Choose ${plan.name}`}
               </Link>
             </div>
           ))}
+        </div>
+
+        {/* Pay-As-You-Go Naira Top-Up Packs Strip */}
+        <div className="mt-20 pt-12 border-t border-line">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+            <div>
+              <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted mb-2">
+                Pay-As-You-Go Top-Ups · Never Expire
+              </div>
+              <h3 className="text-2xl font-bold tracking-[-0.025em] text-ink">
+                Need extra tokens mid-project?
+              </h3>
+            </div>
+            <p className="text-xs sm:text-sm text-ink-secondary max-w-md">
+              Top up anytime inside Studio via Paystack. Voice TTS starts at 2 tokens, Visual Face Transfer at 20 tokens, and 1080p Export at 5 tokens.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {WONDER_TOPUP_PACKS.map((pack) => (
+              <Link
+                key={pack.id}
+                to="/signup"
+                className="p-5 rounded-2xl border border-line hover:border-ink bg-white flex flex-col justify-between gap-4 transition-colors"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-sm font-bold text-ink">{pack.name}</span>
+                    <span className="font-mono text-xs font-semibold text-ink tabular-nums">
+                      {pack.priceLabel}
+                    </span>
+                  </div>
+                  <div className="text-2xl font-bold tracking-[-0.03em] text-ink tabular-nums mb-1">
+                    {pack.tokens.toLocaleString()} <span className="text-xs font-mono font-medium text-ink-muted">tokens</span>
+                  </div>
+                  <p className="text-xs text-ink-secondary">{pack.tagline}</p>
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-ink">
+                  Top up via Paystack →
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
       </div>
     </section>

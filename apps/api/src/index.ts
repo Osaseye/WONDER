@@ -12,9 +12,26 @@ import { jobRoutes } from './modules/jobs/routes.js';
 import { projectRoutes } from './modules/projects/routes.js';
 import { voiceRoutes } from './modules/voice/routes.js';
 import { visualRoutes } from './modules/visual/routes.js';
+import { billingRoutes } from './modules/billing/routes.js';
+import { InsufficientTokensError } from './modules/jobs/service.js';
 
 const app = Fastify({
   logger: true,
+});
+
+app.setErrorHandler((err, _request, reply) => {
+  if (err instanceof InsufficientTokensError) {
+    return reply.status(402).send({
+      error: 'Insufficient tokens',
+      code: 'INSUFFICIENT_TOKENS',
+      required: err.required,
+      available: err.available,
+    });
+  }
+  const statusCode = (err as { statusCode?: number }).statusCode ?? 500;
+  return reply.status(statusCode).send({
+    error: err instanceof Error ? err.message : 'Internal server error',
+  });
 });
 
 await app.register(cors, {
@@ -45,6 +62,7 @@ await app.register(projectRoutes, { prefix: '/api/v1/projects' });
 await app.register(jobRoutes, { prefix: '/api/v1/jobs' });
 await app.register(voiceRoutes, { prefix: '/api/v1/voice' });
 await app.register(visualRoutes, { prefix: '/api/v1/visual' });
+await app.register(billingRoutes, { prefix: '/api/v1/billing' });
 
 const start = async () => {
   try {

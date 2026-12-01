@@ -81,7 +81,7 @@ export async function jobRoutes(app: FastifyInstance) {
       return { acknowledged: true, jobId: id, mode: 'dev-fallback' };
     }
 
-    const { error } = await supabase
+    const { data: jobRow, error } = await supabase
       .from('jobs')
       .update({
         status: parsed.data.status,
@@ -93,10 +93,22 @@ export async function jobRoutes(app: FastifyInstance) {
         error_message: parsed.data.errorMessage,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', id);
+      .eq('id', id)
+      .select('user_id, token_cost, type')
+      .single();
 
     if (error) {
       return reply.status(500).send({ error: 'Failed to update job', details: error.message });
+    }
+
+    // Automatically refund exact tokens if Modal worker reported job failure
+    if (parsed.data.status === 'failed' && jobRow && jobRow.token_cost > 0) {
+      await supabase.rpc('refund_user_tokens', {
+        p_user_id: jobRow.user_id,
+        p_amount: jobRow.token_cost,
+        p_reason: `Refund: failed ${jobRow.type} job`,
+        p_job_id: id,
+      });
     }
 
     return { acknowledged: true, jobId: id };

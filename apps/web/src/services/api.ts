@@ -176,4 +176,29 @@ export const wonderApi = {
         errorMessage?: string | null;
       };
     }>(`/api/v1/jobs/${jobId}`),
+
+  getBillingBalance: () =>
+    apiRequest<{
+      tier: 'starter' | 'creator' | 'studio';
+      creditsRemaining: number;
+      transactions: Array<{
+        id: string;
+        amount: number;
+        type: 'deduction' | 'refund' | 'subscription_grant' | 'topup';
+        reason: string;
+        created_at: string;
+      }>;
+    }>('/api/v1/billing/balance'),
+
+  purchaseTokens: (payload: { packId?: string; planId?: 'starter' | 'creator' | 'studio' }) =>
+    apiRequest<{
+      credited: boolean;
+      tokensAdded: number;
+      newBalance: number;
+      tier?: 'starter' | 'creator' | 'studio' | null;
+      reason: string;
+    }>('/api/v1/billing/topup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

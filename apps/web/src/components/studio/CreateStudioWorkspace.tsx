@@ -25,6 +25,7 @@ import {
 import { toast } from 'sonner';
 import type { StudioRender, VisualRender } from '@/data/studioVoices';
 import { uploadFileToR2 } from '@/services/api';
+import { TOKEN_COSTS, getExportTokenCost } from '@/data/billingConfig';
 import stageVideoImg from '@/assets/stage-video.jpg';
 import faceMorphA from '@/assets/face-morph-a.jpg';
 import faceMorphB from '@/assets/face-morph-b.jpg';
@@ -86,6 +87,7 @@ interface EditorSnapshot {
 interface CreateStudioWorkspaceProps {
   voiceRenders: StudioRender[];
   visualRenders: VisualRender[];
+  onSpendTokens?: (cost: number, actionLabel: string) => boolean;
 }
 
 const STEP_DEG = 14;
@@ -169,6 +171,7 @@ function formatTime(sec: number): string {
 export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   voiceRenders,
   visualRenders,
+  onSpendTokens,
 }) => {
   const [aspect, setAspect] = useState<AspectMode>('16:9');
   const [resolution, setResolution] = useState<'1080p' | '4K'>('1080p');
@@ -627,7 +630,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       });
   };
 
+  const exportCost = getExportTokenCost(resolution);
+
   const handleAiMouthSync = () => {
+    if (onSpendTokens && !onSpendTokens(TOKEN_COSTS.createMouthSync, 'AI Mouth-Sync')) {
+      return;
+    }
     setSyncing(true);
     window.setTimeout(() => {
       setSyncing(false);
@@ -639,6 +647,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   };
 
   const handleExport = () => {
+    if (
+      onSpendTokens &&
+      !onSpendTokens(exportCost, `Export ${resolution}`)
+    ) {
+      return;
+    }
     setExporting(true);
     window.setTimeout(() => {
       setExporting(false);
@@ -888,7 +902,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors tactile-press"
               >
                 <DownloadSimple weight="bold" className="w-3.5 h-3.5 shrink-0" />
-                <span>{exporting ? 'Exporting...' : 'Export'}</span>
+                <span>{exporting ? 'Exporting...' : `Export · ${exportCost}t`}</span>
               </button>
             </div>
           </div>
@@ -1476,7 +1490,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               >
                 <MagicWand weight="bold" className="w-4 h-4" />
                 <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
-                  {syncing ? 'Syncing…' : mouthSynced ? 'Synced' : 'AI Sync'}
+                  {syncing ? 'Syncing…' : mouthSynced ? 'Synced' : `AI Sync · ${TOKEN_COSTS.createMouthSync}t`}
                 </span>
               </button>
             </div>

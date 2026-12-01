@@ -19,17 +19,20 @@ import {
   type VisualTransferScope,
 } from '@/lib/studioApi';
 import type { VisualRender } from '@/data/studioVoices';
+import { getVisualTokenCost } from '@/data/billingConfig';
 import faceMorphB from '@/assets/face-morph-b.jpg';
 import stageVideoImg from '@/assets/stage-video.jpg';
 
 interface VisualStudioWorkspaceProps {
   onVisualRendered?: (render: VisualRender) => void;
   onOpenInCreate?: () => void;
+  onSpendTokens?: (cost: number, actionLabel: string) => boolean;
 }
 
 export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   onVisualRendered,
   onOpenInCreate,
+  onSpendTokens,
 }) => {
   const [scope, setScope] = useState<VisualTransferScope>('face');
 
@@ -80,7 +83,18 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     setOutputFile(null);
   };
 
+  const visualCost = getVisualTokenCost(scope, resolution);
+
   const handleGenerateVideo = async () => {
+    if (
+      onSpendTokens &&
+      !onSpendTokens(
+        visualCost,
+        `${scope === 'body' ? 'Full-Body' : 'Face'} Transfer (${resolution})`
+      )
+    ) {
+      return;
+    }
     setControlsOpen(false);
     setRendering(true);
     try {
@@ -402,7 +416,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               ? scope === 'body'
                 ? 'Transferring body...'
                 : 'Transferring face...'
-              : 'Generate Video'}
+              : `Generate Video · ${visualCost} tokens`}
           </span>
         </button>
       </div>

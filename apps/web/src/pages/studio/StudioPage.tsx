@@ -11,6 +11,7 @@ import {
   Check,
   Stack,
   X,
+  Coins,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
@@ -20,7 +21,16 @@ import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
 import { StudioAssistant } from '@/components/studio/StudioAssistant';
 import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
+import { TokensModal } from '@/components/studio/TokensModal';
 import { wonderApi } from '@/services/api';
+import {
+  TOKEN_COSTS,
+  WONDER_PLANS,
+  WONDER_TOPUP_PACKS,
+  getTtsTokenCost,
+  type PlanTier,
+  type TokenTransaction,
+} from '@/data/billingConfig';
 import {
   INITIAL_RENDERS,
   INITIAL_VISUAL_RENDERS,
@@ -91,9 +101,128 @@ export const StudioPage: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [charsUsed, setCharsUsed] = useState(2400);
 
+  // Live Token Economy & Billing State
+  const [tokenBalance, setTokenBalance] = useState<number>(50);
+  const [planTier, setPlanTier] = useState<PlanTier>('starter');
+  const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([
+    {
+      id: 'welcome-grant',
+      amount: 50,
+      type: 'subscription_grant',
+      reason: 'Starter Welcome Grant',
+      createdAt: 'Today',
+    },
+  ]);
+  const [tokensModalOpen, setTokensModalOpen] = useState(false);
+  const [tokenShortfall, setTokenShortfall] = useState<{
+    required: number;
+    actionLabel: string;
+  } | null>(null);
+
+  // Load live balance & ledger from apps/api when available
+  useEffect(() => {
+    wonderApi
+      .getBillingBalance()
+      .then((res) => {
+        setTokenBalance(res.creditsRemaining);
+        setPlanTier(res.tier);
+        if (res.transactions.length > 0) {
+          setTokenTransactions(
+            res.transactions.map((t) => ({
+              id: t.id,
+              amount: t.amount,
+              type: t.type,
+              reason: t.reason,
+              createdAt: new Date(t.created_at).toLocaleDateString(),
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Keep starter 50-token local state when unauthenticated or offline
+      });
+  }, []);
+
+  const consumeTokens = (cost: number, actionLabel: string): boolean => {
+    if (tokenBalance < cost) {
+      setTokenShortfall({ required: cost, actionLabel });
+      setTokensModalOpen(true);
+      toast('Not enough tokens', {
+        description: `${actionLabel} requires ${cost} tokens. Buy a Top-Up Pack or upgrade.`,
+      });
+      return false;
+    }
+    setTokenShortfall(null);
+    setTokenBalance((prev) => Math.max(0, prev - cost));
+    setTokenTransactions((prev) => [
+      {
+        id: `tx-${Date.now()}`,
+        amount: -cost,
+        type: 'deduction',
+        reason: actionLabel,
+        createdAt: 'Just now',
+      },
+      ...prev.slice(0, 24),
+    ]);
+    return true;
+  };
+
+  const handleBuyPack = async (packId: string) => {
+    const pack = WONDER_TOPUP_PACKS.find((p) => p.id === packId);
+    if (!pack) return;
+    try {
+      const res = await wonderApi.purchaseTokens({ packId });
+      setTokenBalance(res.newBalance);
+    } catch {
+      setTokenBalance((prev) => prev + pack.tokens);
+    }
+    setTokenTransactions((prev) => [
+      {
+        id: `topup-${Date.now()}`,
+        amount: pack.tokens,
+        type: 'topup',
+        reason: `${pack.name} (${pack.priceLabel})`,
+        createdAt: 'Just now',
+      },
+      ...prev.slice(0, 24),
+    ]);
+    setTokenShortfall(null);
+    toast.success(`+${pack.tokens.toLocaleString()} tokens added`, {
+      description: `${pack.name} (${pack.priceLabel}) credited to your balance.`,
+    });
+  };
+
+  const handleUpgradePlan = async (targetPlan: PlanTier) => {
+    const plan = WONDER_PLANS.find((p) => p.id === targetPlan);
+    if (!plan) return;
+    try {
+      const res = await wonderApi.purchaseTokens({ planId: targetPlan });
+      setTokenBalance(res.newBalance);
+      setPlanTier(targetPlan);
+    } catch {
+      setTokenBalance((prev) => prev + plan.monthlyTokens);
+      setPlanTier(targetPlan);
+    }
+    setTokenTransactions((prev) => [
+      {
+        id: `plan-${Date.now()}`,
+        amount: plan.monthlyTokens,
+        type: 'subscription_grant',
+        reason: `${plan.name} Plan (${plan.priceLabel}/mo)`,
+        createdAt: 'Just now',
+      },
+      ...prev.slice(0, 24),
+    ]);
+    setTokenShortfall(null);
+    toast.success(`Upgraded to ${plan.name}`, {
+      description: `+${plan.monthlyTokens.toLocaleString()} monthly tokens added.`,
+    });
+  };
+
   const selectedVoice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
   const activeRender = renders.find((r) => r.id === activeRenderId) ?? renders[0];
   const estDurationSec = Math.max(1, Math.round(script.trim().length / 13));
+  const ttsTokenCost = getTtsTokenCost(script);
 
   useEffect(() => {
     if (!cloneRecording) return;
@@ -116,6 +245,10 @@ export const StudioPage: React.FC = () => {
       toast('Script is empty', {
         description: 'Write or paste text before generating audio.',
       });
+      return;
+    }
+
+    if (!consumeTokens(ttsTokenCost, `Voice TTS (${trimmed.length} chars)`)) {
       return;
     }
 
@@ -194,6 +327,10 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
+    if (!consumeTokens(TOKEN_COSTS.voiceClone, `Voice Clone (${name})`)) {
+      return;
+    }
+
     const newVoice: StudioVoice = {
       id: `custom-${Date.now()}`,
       name,
@@ -218,6 +355,10 @@ export const StudioPage: React.FC = () => {
       toast('Select a source recording', {
         description: 'Upload a vocal take to convert.',
       });
+      return;
+    }
+
+    if (!consumeTokens(TOKEN_COSTS.voiceConvert, `Voice Conversion (${selectedVoice.name})`)) {
       return;
     }
 
@@ -248,9 +389,8 @@ export const StudioPage: React.FC = () => {
   };
 
   const handleUpgrade = () => {
-    toast('Creator Plan · ₦15,000/month', {
-      description: 'Priority GPU queue, unlimited cloning, and Phase 3 early access.',
-    });
+    setTokenShortfall(null);
+    setTokensModalOpen(true);
   };
 
   const engineLabels: Record<EngineTab, string> = {
@@ -378,9 +518,11 @@ export const StudioPage: React.FC = () => {
           <button
             type="button"
             onClick={handleUpgrade}
-            className="hidden sm:inline-flex items-center px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-xs font-semibold text-ink transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
           >
-            Starter · ₦0
+            <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-mono tabular-nums">{tokenBalance.toLocaleString()}</span>
+            <span className="hidden sm:inline text-ink-secondary font-medium">tokens · + Top up</span>
           </button>
         </div>
       </header>
@@ -515,7 +657,9 @@ export const StudioPage: React.FC = () => {
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
                   >
                     <Sparkle weight="fill" className="w-4 h-4" />
-                    <span>{generating ? 'Rendering...' : 'Generate'}</span>
+                    <span>
+                      {generating ? 'Rendering...' : `Generate · ${ttsTokenCost} tokens`}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -627,7 +771,7 @@ export const StudioPage: React.FC = () => {
                     onClick={handleSaveClone}
                     className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors tactile-press"
                   >
-                    Save Voice Profile
+                    Save Voice Profile · {TOKEN_COSTS.voiceClone} tokens
                   </button>
                 </div>
               </div>
@@ -689,7 +833,9 @@ export const StudioPage: React.FC = () => {
                     onClick={handleConvertVoice}
                     className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
                   >
-                    {generating ? 'Converting...' : 'Convert Voice'}
+                    {generating
+                      ? 'Converting...'
+                      : `Convert Voice · ${TOKEN_COSTS.voiceConvert} tokens`}
                   </button>
                 </div>
               </div>
@@ -704,6 +850,7 @@ export const StudioPage: React.FC = () => {
               setVisualRenders((prev) => [render, ...prev])
             }
             onOpenInCreate={() => setEngine('create')}
+            onSpendTokens={consumeTokens}
           />
         )}
 
@@ -712,6 +859,7 @@ export const StudioPage: React.FC = () => {
           <CreateStudioWorkspace
             voiceRenders={renders}
             visualRenders={visualRenders}
+            onSpendTokens={consumeTokens}
           />
         )}
       </main>
@@ -889,6 +1037,21 @@ export const StudioPage: React.FC = () => {
         charsUsed={charsUsed}
         charsLimit={10000}
         onUpgradeClick={handleUpgrade}
+      />
+
+      {/* Tokens, Top-Up Packs & Monthly Plans Modal */}
+      <TokensModal
+        open={tokensModalOpen}
+        onClose={() => {
+          setTokensModalOpen(false);
+          setTokenShortfall(null);
+        }}
+        balance={tokenBalance}
+        tier={planTier}
+        transactions={tokenTransactions}
+        shortfall={tokenShortfall}
+        onBuyPack={handleBuyPack}
+        onUpgradePlan={handleUpgradePlan}
       />
 
       {/* Spatial Real-Time WONDER AI Guide */}
