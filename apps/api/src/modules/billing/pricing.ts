@@ -1,4 +1,4 @@
-import type { JobType, PlanTier } from '@wonder/types';
+import type { JobType, PlanTier } from '../../types.js';
 
 export interface BillingPlan {
   id: PlanTier;

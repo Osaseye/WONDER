@@ -1,4 +1,4 @@
-import type { JobType } from '@wonder/types';
+import type { JobType } from '../../types.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { dispatchInferenceJob } from '../../services/inference.js';
 import { calculateJobTokenCost } from '../billing/pricing.js';

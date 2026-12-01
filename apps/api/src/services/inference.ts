@@ -1,4 +1,4 @@
-import type { JobType } from '@wonder/types';
+import type { JobType } from '../types.js';
 import { env } from '../config/env.js';
 
 export interface DispatchJobRequest {
