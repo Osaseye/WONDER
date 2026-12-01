@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkle, CursorClick, ArrowsOutCardinal } from '@phosphor-icons/react';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
-import wonderAiOpenImg from '@/assets/studio/studio-wonder-ai-open.png';
+import wonderAiOpenImg from '@/assets/landing-wonder-ai.jpg';
 import wonderAiAudioImg from '@/assets/studio/studio-wonder-ai-audio.png';
 import wonderAiSyncImg from '@/assets/studio/studio-wonder-ai-sync.png';
 
@@ -51,7 +51,7 @@ const AI_STEPS: AiStep[] = [
 ];
 
 export const WonderAiSection: React.FC = () => {
-  const [activeKey, setActiveKey] = useState<AiStepKey>('audio');
+  const [activeKey, setActiveKey] = useState<AiStepKey>('ask');
   const activeStep = AI_STEPS.find((s) => s.key === activeKey) ?? AI_STEPS[0];
 
   return (

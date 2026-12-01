@@ -7,6 +7,7 @@ import {
   Waveform,
   Aperture,
   FilmStrip,
+  Sparkle,
   ShieldCheck,
   BookOpen,
   Question,
@@ -93,12 +94,12 @@ export const Navbar: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
                           <span>Visual Studio</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
-                            Phase 3
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                            Live
                           </span>
                         </div>
                         <p className="font-sans text-xs text-ink-secondary leading-relaxed mt-0.5">
-                          Transfer a source face or full-body photo onto any original video.
+                          Face &amp; full-body transfer with multi-angle reference photos.
                         </p>
                       </div>
                     </a>
@@ -113,13 +114,34 @@ export const Navbar: React.FC = () => {
                       </div>
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
-                          <span>Create / Video Studio</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
-                            Phase 4
+                          <span>Create Studio</span>
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                            Live
                           </span>
                         </div>
                         <p className="font-sans text-xs text-ink-secondary leading-relaxed mt-0.5">
-                          Timeline editing, audio-visual layer assembly &amp; export.
+                          Curved dual-ribbon video &amp; audio editor, AI Mouth-Sync &amp; 4K export.
+                        </p>
+                      </div>
+                    </a>
+
+                    <a
+                      href="#wonder-ai"
+                      onClick={() => setFeaturesOpen(false)}
+                      className="flex items-start gap-3 p-3 rounded-xl hover:bg-canvas-recessed transition-colors group"
+                    >
+                      <div className="p-2 rounded-lg bg-canvas-recessed text-ink shrink-0">
+                        <Sparkle weight="duotone" className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
+                          <span>WONDER AI</span>
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                            Live
+                          </span>
+                        </div>
+                        <p className="font-sans text-xs text-ink-secondary leading-relaxed mt-0.5">
+                          Spatial Gemini guide that glides across the studio to point at any tool.
                         </p>
                       </div>
                     </a>
@@ -242,18 +264,32 @@ export const Navbar: React.FC = () => {
                 <a
                   href="#visual"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center justify-between text-sm font-medium text-ink-secondary py-1.5"
+                  className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
                   <span>Visual Studio</span>
-                  <span className="font-mono text-[10px] text-ink-muted">Phase 3</span>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                    Live
+                  </span>
                 </a>
                 <a
                   href="#create"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="flex items-center justify-between text-sm font-medium text-ink-secondary py-1.5"
+                  className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
-                  <span>Create / Video Studio</span>
-                  <span className="font-mono text-[10px] text-ink-muted">Phase 4</span>
+                  <span>Create Studio</span>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                    Live
+                  </span>
+                </a>
+                <a
+                  href="#wonder-ai"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
+                >
+                  <span>WONDER AI</span>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                    Live
+                  </span>
                 </a>
               </div>
             </div>

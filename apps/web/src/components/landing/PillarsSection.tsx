@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom';
 import { ArrowRight } from '@phosphor-icons/react';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import studioVoiceImg from '@/assets/studio/studio-voice.png';
-import studioVisualFaceImg from '@/assets/studio/studio-visual-face.png';
-import studioVisualBodyImg from '@/assets/studio/studio-visual-body.png';
+import landingVisualStudioImg from '@/assets/landing-visual-studio.jpg';
+import landingVisualAnglesImg from '@/assets/landing-visual-angles.jpg';
 import studioCreateImg from '@/assets/studio/studio-create.png';
 
 interface StudioFrameProps {
@@ -27,7 +27,7 @@ const StudioScreenshotFrame: React.FC<StudioFrameProps> = ({
 );
 
 export const PillarsSection: React.FC = () => {
-  const [visualMode, setVisualMode] = useState<'face' | 'body'>('face');
+  const [showAnglesPreview, setShowAnglesPreview] = useState(false);
 
   return (
     <section
@@ -86,46 +86,37 @@ export const PillarsSection: React.FC = () => {
             </div>
           </div>
 
-          {/* 02 · Visual Studio (Face Only & Full Body) */}
+          {/* 02 · Visual Studio (Face Only & Full Body + Hover Extra Reference Angles) */}
           <div
             id="visual"
             className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center scroll-mt-28"
           >
-            <div className="lg:col-span-7 order-2 lg:order-1 space-y-4">
-              {/* Interactive Face Only / Full Body Switcher */}
-              <div className="inline-flex items-center p-1 rounded-full border border-line bg-canvas-recessed/70">
-                <button
-                  type="button"
-                  onClick={() => setVisualMode('face')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                    visualMode === 'face'
-                      ? 'bg-ink text-white shadow-sm'
-                      : 'text-ink-secondary hover:text-ink'
+            <div className="lg:col-span-7 order-2 lg:order-1 space-y-3">
+              <div
+                onClick={() => setShowAnglesPreview((prev) => !prev)}
+                className="group relative rounded-2xl border border-line bg-white overflow-hidden shadow-[0_24px_64px_-24px_rgba(10,10,11,0.12)] cursor-pointer"
+              >
+                <img
+                  src={landingVisualStudioImg}
+                  alt="WONDER Visual Studio interface showing Face Only and Full Body modes, Source Face photo, Driving Video, Add extra angles (1/4), and Generate Video button"
+                  className="w-full h-auto block select-none"
+                  loading="lazy"
+                />
+                <img
+                  src={landingVisualAnglesImg}
+                  alt="WONDER Visual Studio Extra Reference Angles modal showing Left 3/4, Right 3/4, and Talking / Smile upload slots"
+                  className={`absolute inset-0 w-full h-full object-cover select-none transition-opacity duration-300 ${
+                    showAnglesPreview
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover:opacity-100'
                   }`}
-                >
-                  Face Only · 20t
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisualMode('body')}
-                  className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                    visualMode === 'body'
-                      ? 'bg-ink text-white shadow-sm'
-                      : 'text-ink-secondary hover:text-ink'
-                  }`}
-                >
-                  Full Body · 40t
-                </button>
+                  loading="lazy"
+                />
               </div>
-
-              <StudioScreenshotFrame
-                image={visualMode === 'face' ? studioVisualFaceImg : studioVisualBodyImg}
-                alt={
-                  visualMode === 'face'
-                    ? 'WONDER Visual Studio Face Only workspace with multi-angle Left 3/4, Right 3/4, Talking Smile slots, Identity Lock Quality meter, and driving video checklist'
-                    : 'WONDER Visual Studio Full Body workspace with Left 45°, Right 45°, Face Close-Up multi-angle slots, and full-body driving video criteria'
-                }
-              />
+              <div className="flex items-center justify-between text-[11px] font-mono text-ink-muted px-1">
+                <span>Hover (or tap) preview to see Extra Reference Angles (1/4)</span>
+                <span>Face · 20t / Body · 40t</span>
+              </div>
             </div>
 
             <div className="lg:col-span-5 order-1 lg:order-2 space-y-5">
@@ -136,17 +127,17 @@ export const PillarsSection: React.FC = () => {
                 Visual Studio
               </h3>
               <p className="text-base text-ink-secondary leading-relaxed max-w-[42ch]">
-                Upload guided multi-angle Face or Full-Body photos alongside a driving video. Built-in Capture Guide checks, Identity Lock meters, and live WebSocket GPU progress keep every frame natural.
+                Pair a source Face or Full-Body photo with any original driving video—and optionally upload extra reference angles (Left 3/4, Right 3/4, and Talking / Smile) for sharper identity lock and lip fidelity across every frame.
               </p>
               <div className="flex flex-wrap gap-2 pt-1 text-[11px] font-mono text-ink-secondary">
                 <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
-                  Multi-Angle Face &amp; Body
+                  Extra Reference Angles (up to 4)
+                </span>
+                <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
+                  Face Only · 20t / Full Body · 40t
                 </span>
                 <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
                   1080p &amp; 4K Render
-                </span>
-                <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
-                  Live GPU Progress
                 </span>
               </div>
             </div>
