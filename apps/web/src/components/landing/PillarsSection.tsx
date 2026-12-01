@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from '@phosphor-icons/react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import studioVoiceImg from '@/assets/studio/studio-voice.png';
-import landingVisualStudioImg from '@/assets/landing-visual-studio.jpg';
-import landingVisualBodyImg from '@/assets/landing-visual-body.jpg';
-import landingVisualAnglesImg from '@/assets/landing-visual-angles.jpg';
+import landingVisualStudioImg from '@/assets/studio/landing-visual-face.png';
+import landingVisualBodyImg from '@/assets/studio/landing-visual-body.png';
+import landingVisualAnglesImg from '@/assets/studio/landing-visual-angles.png';
 import studioCreateImg from '@/assets/studio/studio-create.png';
 
 interface StudioFrameProps {
@@ -133,24 +133,34 @@ export const PillarsSection: React.FC = () => {
                 onClick={() => setShowAnglesPreview((prev) => !prev)}
                 className="group relative rounded-2xl border border-line bg-white overflow-hidden shadow-[0_24px_64px_-24px_rgba(10,10,11,0.12)] cursor-pointer"
               >
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.img
-                    key={visualMode}
-                    src={visualMode === 'face' ? landingVisualStudioImg : landingVisualBodyImg}
-                    alt={
-                      visualMode === 'face'
-                        ? 'WONDER Visual Studio Face Only interface showing Source Face photo, Driving Video, Add extra angles (1/4), and Generate Video 20 tokens'
-                        : 'WONDER Visual Studio Full Body interface showing Source Body photo, Driving Video, Add extra angles (1/4), and Generate Video 40 tokens'
-                    }
-                    initial={{ opacity: 0, y: 6, scale: 0.992 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -6, scale: 0.992 }}
-                    transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                    className="w-full h-auto block select-none"
-                    loading="lazy"
-                  />
-                </AnimatePresence>
+                {/* Base Face Only image locks exact container height so toggling NEVER collapses or jumps */}
+                <motion.img
+                  src={landingVisualStudioImg}
+                  alt="WONDER Visual Studio Face Only interface showing Source Face photo, Driving Video, Add extra angles (1/4), and Generate Video 20 tokens"
+                  animate={{
+                    opacity: visualMode === 'face' ? 1 : 0,
+                    scale: visualMode === 'face' ? 1 : 0.992,
+                  }}
+                  transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+                  className="w-full h-auto block select-none"
+                  loading="lazy"
+                />
 
+                {/* Full Body image crossfades smoothly in-place on top with zero layout shift */}
+                <motion.img
+                  src={landingVisualBodyImg}
+                  alt="WONDER Visual Studio Full Body interface showing Source Body photo, Driving Video, Add extra angles (1/4), and Generate Video 40 tokens"
+                  initial={false}
+                  animate={{
+                    opacity: visualMode === 'body' ? 1 : 0,
+                    scale: visualMode === 'body' ? 1 : 1.008,
+                  }}
+                  transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none"
+                  loading="lazy"
+                />
+
+                {/* Hover / Tap Extra Reference Angles Overlay */}
                 <img
                   src={landingVisualAnglesImg}
                   alt="WONDER Visual Studio Extra Reference Angles modal showing Left 3/4, Right 3/4, and Talking / Smile upload slots"

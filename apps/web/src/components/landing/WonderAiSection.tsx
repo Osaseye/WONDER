@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkle, CursorClick, ArrowsOutCardinal } from '@phosphor-icons/react';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
-import wonderAiOpenImg from '@/assets/landing-wonder-ai.jpg';
+import wonderAiOpenImg from '@/assets/studio/landing-wonder-ai.png';
 import wonderAiAudioImg from '@/assets/studio/studio-wonder-ai-audio.png';
 import wonderAiSyncImg from '@/assets/studio/studio-wonder-ai-sync.png';
 
