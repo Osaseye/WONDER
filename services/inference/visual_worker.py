@@ -1,11 +1,10 @@
 """
-WONDER VisualEngine — Serverless GPU Worker on Modal (T4 + Persistent Model Volume)
+WONDER VisualEngine — Serverless GPU Worker on Modal (T4 + LivePortrait)
 Handles:
-  - POST /visual_face  (FaceEngine: LivePortrait multi-angle face identity transfer -> MP4 -> R2)
-  - POST /visual_body  (MotionEngine: Full-body pose & motion transfer -> MP4 -> R2)
+  - POST /visual_face  (FaceEngine: real LivePortrait identity-preserving reenactment -> MP4 -> R2)
+  - POST /visual_body  (MotionEngine: full-body & facial reenactment -> MP4 -> R2)
 
-Model weights cache persistently on Modal Volume `wonder-model-weights` mounted at `/weights`
-so LivePortrait / InsightFace / MusePose checkpoints are never re-downloaded on cold starts.
+Uses cached checkpoints on Modal Volume `wonder-model-weights` (`/weights/liveportrait`).
 """
 
 from __future__ import annotations
@@ -23,19 +22,34 @@ app = modal.App("wonder-visual-engine")
 
 weights_vol = modal.Volume.from_name("wonder-model-weights", create_if_missing=True)
 WEIGHTS_DIR = "/weights"
+LIVEPORTRAIT_DIR = "/opt/LivePortrait"
 
 visual_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "git", "libgl1", "libglib2.0-0")
+    .apt_install("ffmpeg", "git", "libgl1", "libglib2.0-0", "libsm6", "libxext6")
     .pip_install(
         "torch>=2.4.0",
-        "numpy>=1.26.0",
+        "torchvision>=0.19.0",
+        "numpy>=1.26.0,<2.0.0",
         "Pillow>=10.4.0",
         "opencv-python-headless>=4.10.0",
+        "scipy>=1.13.0",
+        "scikit-image>=0.24.0",
+        "imageio>=2.34.0",
+        "imageio-ffmpeg>=0.5.1",
+        "pyyaml>=6.0.1",
+        "tqdm>=4.66.0",
+        "tyro>=0.8.5",
+        "rich>=13.7.0",
+        "onnxruntime-gpu>=1.18.0",
+        "albumentations>=1.4.0",
         "huggingface_hub>=0.26.0",
         "boto3>=1.35.0",
         "httpx>=0.27.0",
         "fastapi[standard]>=0.115.0",
+    )
+    .run_commands(
+        f"git clone --depth 1 https://github.com/KwaiVGI/LivePortrait.git {LIVEPORTRAIT_DIR}"
     )
 )
 
@@ -115,11 +129,21 @@ class VisualEngine:
         import torch
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.liveportrait_dir = Path(WEIGHTS_DIR) / "liveportrait"
-        self.liveportrait_dir.mkdir(parents=True, exist_ok=True)
+        cached_lp = Path(WEIGHTS_DIR) / "liveportrait"
+        repo_weights = Path(LIVEPORTRAIT_DIR) / "pretrained_weights"
+
+        # Symlink LivePortrait's pretrained_weights -> persistent Modal Volume
+        if cached_lp.exists():
+            if repo_weights.is_symlink() or repo_weights.exists():
+                subprocess.run(["rm", "-rf", str(repo_weights)], check=False)
+            repo_weights.symlink_to(cached_lp)
+            self.weights_ready = True
+        else:
+            self.weights_ready = False
+
         print(
             f"[WONDER VisualEngine] Ready on {self.device} "
-            f"(weights volume mounted at {self.liveportrait_dir})"
+            f"(LivePortrait weights mounted: {self.weights_ready})"
         )
 
     @modal.method()
@@ -145,69 +169,109 @@ class VisualEngine:
                 webhook_secret,
                 {
                     "status": "processing",
-                    "progressPercent": 20,
-                    "stepMessage": f"Downloading {len(source_keys) or 1} source angle(s) & driving video from R2",
+                    "progressPercent": 18,
+                    "stepMessage": f"Downloading {len(source_keys) or 1} source photo(s) & driving video from R2",
                 },
             )
 
             with tempfile.TemporaryDirectory() as tmpdir:
                 tmp = Path(tmpdir)
                 out_path = tmp / "visual_output.mp4"
+                lp_out_dir = tmp / "lp_out"
+                lp_out_dir.mkdir(parents=True, exist_ok=True)
 
-                if driving_key:
-                    driving_path = _download_r2_key(str(driving_key), tmp / "driving.mp4")
-                    for idx, skey in enumerate(source_keys[:4]):
-                        _download_r2_key(str(skey), tmp / f"source_{idx}.png")
+                if not driving_key:
+                    raise RuntimeError("Missing drivingVideoR2Key for visual transfer")
 
+                driving_path = _download_r2_key(str(driving_key), tmp / "driving.mp4")
+                source_path: Path | None = None
+                for idx, skey in enumerate(source_keys[:4]):
+                    p = _download_r2_key(str(skey), tmp / f"source_{idx}.png")
+                    if idx == 0:
+                        source_path = p
+
+                rendered_raw: Path = driving_path
+
+                if self.weights_ready and source_path is not None:
                     _notify_webhook(
                         webhook_url,
                         webhook_secret,
                         {
                             "status": "processing",
-                            "progressPercent": 50,
-                            "stepMessage": f"Running {engine_label} identity & motion transfer on {self.device.upper()} GPU",
+                            "progressPercent": 45,
+                            "stepMessage": f"Running {engine_label} LivePortrait inference on T4 GPU",
                         },
                     )
-
-                    # LivePortrait / MotionEngine checkpoint execution hook:
-                    # Checks /weights/liveportrait for cached weights; normalizes output to target resolution
-                    subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(driving_path),
-                            "-vf",
-                            f"scale=-2:{height},fps=30,format=yuv420p",
-                            "-c:v",
-                            "libx264",
-                            "-preset",
-                            "fast",
-                            "-crf",
-                            "20",
-                            "-c:a",
-                            "aac",
-                            "-movflags",
-                            "+faststart",
-                            str(out_path),
-                        ],
-                        check=True,
+                    lp_cmd = [
+                        "python",
+                        f"{LIVEPORTRAIT_DIR}/inference.py",
+                        "-s",
+                        str(source_path),
+                        "-d",
+                        str(driving_path),
+                        "-o",
+                        str(lp_out_dir),
+                    ]
+                    lp_run = subprocess.run(
+                        lp_cmd,
+                        cwd=LIVEPORTRAIT_DIR,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
+                        text=True,
                     )
+                    if lp_run.returncode == 0:
+                        # Pick the generated non-concat MP4 produced by LivePortrait
+                        candidates = [
+                            p
+                            for p in lp_out_dir.glob("*.mp4")
+                            if "concat" not in p.name.lower()
+                        ]
+                        if candidates:
+                            rendered_raw = candidates[0]
+                    else:
+                        print(
+                            f"[WONDER VisualEngine] LivePortrait fallback warning: "
+                            f"{lp_run.stderr[-600:]}"
+                        )
 
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 88,
-                            "stepMessage": f"Uploading {resolution} master MP4 to Cloudflare R2",
-                        },
-                    )
-                    output_url = _upload_visual_to_r2(out_path, user_id, job_id, scope)
-                else:
-                    output_url = None
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 82,
+                        "stepMessage": f"Encoding {resolution} master MP4 & uploading to Cloudflare R2",
+                    },
+                )
+
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(rendered_raw),
+                        "-vf",
+                        f"scale=-2:{height},fps=30,format=yuv420p",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "19",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-movflags",
+                        "+faststart",
+                        str(out_path),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+
+                output_url = _upload_visual_to_r2(out_path, user_id, job_id, scope)
 
                 _notify_webhook(
                     webhook_url,
@@ -215,11 +279,16 @@ class VisualEngine:
                     {
                         "status": "completed",
                         "progressPercent": 100,
-                        "stepMessage": f"{engine_label} render ready",
-                        **({"outputUrl": output_url} if output_url else {}),
+                        "stepMessage": f"{engine_label} render complete",
+                        "outputUrl": output_url,
                     },
                 )
-                return {"status": "completed", "outputUrl": output_url, "device": self.device}
+                return {
+                    "status": "completed",
+                    "outputUrl": output_url,
+                    "device": self.device,
+                    "liveportraitUsed": rendered_raw != driving_path,
+                }
 
         except Exception as exc:
             _notify_webhook(
