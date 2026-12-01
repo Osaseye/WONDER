@@ -27,3 +27,8 @@ Thumbs.db
 build
 .turbo
 
+# Python virtual environments
+.venv
+__pycache__
+*.pyc
+

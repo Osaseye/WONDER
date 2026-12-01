@@ -28,13 +28,25 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
 }) => {
   const [currentTime, setCurrentTime] = useState(0);
   const onPauseRef = useRef(onPause);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     onPauseRef.current = onPause;
   }, [onPause]);
 
+  // Real HTML5 audio playback when render carries an R2 audioUrl
   useEffect(() => {
-    if (!isPlaying) return;
+    const audio = audioRef.current;
+    if (!audio || !render.audioUrl) return;
+    if (isPlaying) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [isPlaying, render.audioUrl]);
+
+  useEffect(() => {
+    if (!isPlaying || render.audioUrl) return;
 
     let rafId = 0;
     let last = performance.now();
@@ -56,14 +68,14 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, render.durationSec]);
+  }, [isPlaying, render.durationSec, render.audioUrl]);
 
   // Cleanly stop playback when reaching the end (never inside a setState updater)
   useEffect(() => {
-    if (isPlaying && currentTime >= render.durationSec) {
+    if (!render.audioUrl && isPlaying && currentTime >= render.durationSec) {
       onPauseRef.current();
     }
-  }, [isPlaying, currentTime, render.durationSec]);
+  }, [isPlaying, currentTime, render.durationSec, render.audioUrl]);
 
   const progress =
     render.durationSec > 0 ? Math.min(100, (currentTime / render.durationSec) * 100) : 0;
@@ -76,21 +88,35 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
     } else {
       if (currentTime >= render.durationSec - 0.1) {
         setCurrentTime(0);
+        if (audioRef.current) audioRef.current.currentTime = 0;
       }
       onPlay();
     }
   };
 
   const handleSkipBack = () => {
-    setCurrentTime((prev) => Math.max(0, prev - 5));
+    const next = Math.max(0, currentTime - 5);
+    setCurrentTime(next);
+    if (audioRef.current) audioRef.current.currentTime = next;
   };
 
   const handleSkipForward = () => {
-    setCurrentTime((prev) => Math.min(render.durationSec, prev + 5));
+    const next = Math.min(render.durationSec, currentTime + 5);
+    setCurrentTime(next);
+    if (audioRef.current) audioRef.current.currentTime = next;
   };
 
   return (
     <div className="relative shrink-0 bg-white border-t border-line">
+      {render.audioUrl && (
+        <audio
+          ref={audioRef}
+          src={render.audioUrl}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onEnded={() => onPauseRef.current()}
+          className="hidden"
+        />
+      )}
       {/* Mobile Progress Hairline along top edge */}
       <div className="md:hidden absolute top-0 inset-x-0 h-[2px] bg-line">
         <div

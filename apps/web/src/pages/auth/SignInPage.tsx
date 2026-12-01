@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeSlash, ArrowRight } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
+import { getSupabaseClient } from '@/lib/supabase';
 
 export const SignInPage: React.FC = () => {
   const navigate = useNavigate();
@@ -12,7 +13,7 @@ export const SignInPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !email.includes('@')) {
       setError('Enter a valid email address.');
@@ -25,6 +26,24 @@ export const SignInPage: React.FC = () => {
 
     setError(null);
     setSubmitting(true);
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { error: authErr } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      setSubmitting(false);
+      if (authErr) {
+        setError(authErr.message);
+        return;
+      }
+      toast.success('Signed in to WONDER', {
+        description: `Welcome back, ${email.trim()}.`,
+      });
+      navigate('/studio');
+      return;
+    }
+
     window.setTimeout(() => {
       setSubmitting(false);
       toast.success('Signed in to WONDER', {
@@ -34,7 +53,18 @@ export const SignInPage: React.FC = () => {
     }, 550);
   };
 
-  const handleGoogleSignIn = () => {
+  const handleGoogleSignIn = async () => {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/studio` },
+      });
+      if (oauthErr) {
+        toast.error('Google Sign-In unavailable', { description: oauthErr.message });
+      }
+      return;
+    }
     toast.info('Google Sign-In', {
       description: 'Redirecting to Google authentication...',
     });

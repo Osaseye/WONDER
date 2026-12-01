@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeSlash, ArrowRight, Check } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
+import { getSupabaseClient } from '@/lib/supabase';
 
 export const SignUpPage: React.FC = () => {
   const navigate = useNavigate();
@@ -16,7 +17,7 @@ export const SignUpPage: React.FC = () => {
   const hasLength = password.length >= 8;
   const hasNumber = /\d/.test(password);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setError('Enter your full name.');
@@ -33,6 +34,37 @@ export const SignUpPage: React.FC = () => {
 
     setError(null);
     setSubmitting(true);
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data, error: signUpErr } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: {
+          data: { full_name: name.trim() },
+          emailRedirectTo: `${window.location.origin}/onboarding`,
+        },
+      });
+      setSubmitting(false);
+      if (signUpErr) {
+        setError(signUpErr.message);
+        return;
+      }
+      if (data.session) {
+        toast.success('Account created', {
+          description: 'Let’s configure your WONDER studio workspace.',
+        });
+        navigate('/onboarding');
+      } else {
+        toast.success('Verification code sent', {
+          description: `Check ${email.trim()} to confirm your account.`,
+        });
+        navigate('/verify-otp', {
+          state: { email: email.trim(), flow: 'signup' },
+        });
+      }
+      return;
+    }
+
     window.setTimeout(() => {
       setSubmitting(false);
       toast.success('Verification code sent', {

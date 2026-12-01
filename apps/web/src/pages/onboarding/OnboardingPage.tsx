@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
+import { wonderApi } from '@/services/api';
 
 const ROLES = [
   'Solo Creator',
@@ -122,6 +123,17 @@ export const OnboardingPage: React.FC = () => {
     } catch {
       // Ignore storage quota errors
     }
+
+    // Persist to Supabase Postgres via apps/api when signed in
+    wonderApi
+      .saveOnboarding({
+        role,
+        languages,
+        goals,
+      })
+      .catch(() => {
+        // Non-blocking fallback when browsing without an active session
+      });
 
     toast.success('Workspace ready', {
       description: 'Your Voice Studio defaults have been configured.',

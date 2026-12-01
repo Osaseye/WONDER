@@ -1,93 +1,115 @@
 /**
- * WONDER Core Shared Types (v1.1 Blueprint)
+ * WONDER Core Shared Types (v2.0 — Phase 1 Backend + Studio Integration)
  * Voice • Visual • Create
  */
 
-// 1. Creative Pillars and Studios
 export type StudioType = 'overview' | 'voice' | 'visual' | 'create';
+export type PlanTier = 'starter' | 'creator' | 'studio';
+export type AspectRatio = '16:9' | '9:16' | '1:1';
+export type ExportResolution = '1080p' | '4K';
 
-export interface StudioInfo {
-  id: StudioType;
-  label: string;
-  tagline: string;
-  isAvailable: boolean;
-  accentColor: string;
+export interface UserProfile {
+  id: string;
+  email: string;
+  displayName?: string;
+  role?: string;
+  languages: string[];
+  goals: string[];
+  tier: PlanTier;
+  creditsRemaining: number;
+  onboardingCompleted: boolean;
+  createdAt: string;
 }
 
-// 2. Project Models (One Project, Three Studios)
-export type ProjectStatus = 'draft' | 'processing' | 'completed' | 'failed';
+export type AssetKind = 'audio' | 'video' | 'image';
 
-export interface ProjectAsset {
+export interface MediaAsset {
   id: string;
-  projectId: string;
+  userId: string;
+  projectId?: string | null;
   name: string;
-  type: 'audio' | 'video' | 'image' | 'text';
-  url: string;
+  kind: AssetKind;
+  mimeType: string;
+  r2Key: string;
+  publicUrl?: string | null;
   sizeBytes: number;
-  durationSeconds?: number;
+  durationSeconds?: number | null;
   originStudio: StudioType;
   createdAt: string;
 }
 
-export interface ProjectOutput {
+export interface VoiceProfile {
   id: string;
-  projectId: string;
-  operationId: string;
-  studio: StudioType;
+  userId?: string | null;
   name: string;
-  mediaType: 'audio' | 'image' | 'video';
-  url: string;
-  thumbnailUrl?: string;
-  provenance: {
-    sourceAssetIds: string[];
-    watermarked: boolean;
-    c2paSigned: boolean;
-  };
+  accent: string;
+  style: string;
+  isCustom: boolean;
+  consentVerified: boolean;
+  referenceAssetId?: string | null;
   createdAt: string;
 }
 
-export interface Project {
+export interface TimelineClip {
+  id: string;
+  segmentId: string;
+  assetId?: string;
+  clipTitle: string;
+  color: string;
+  startSec: number;
+  durationSec: number;
+  stopped?: boolean;
+  overlaid?: boolean;
+}
+
+export interface CreateTimelineState {
+  aspectRatio: AspectRatio;
+  resolution: ExportResolution;
+  mouthSynced: boolean;
+  videoLane1: TimelineClip[];
+  videoLane2: TimelineClip[];
+  audioLane1: TimelineClip[];
+  audioLane2: TimelineClip[];
+}
+
+export type ProjectStatus = 'draft' | 'processing' | 'completed' | 'failed';
+
+export interface StudioProject {
   id: string;
   userId: string;
   title: string;
-  description?: string;
-  coverUrl?: string;
   status: ProjectStatus;
-  primaryStudio: StudioType;
   activeStudio: StudioType;
-  assetsCount: number;
-  lastEditedAt: string;
+  timeline: CreateTimelineState;
+  lastExportAssetId?: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
-// 3. Inference & Job Queue
-export type JobType = 'voice_tts' | 'voice_conversion' | 'face_transform' | 'motion_transform' | 'video_render';
+export type JobType =
+  | 'voice_tts'
+  | 'voice_clone'
+  | 'voice_convert'
+  | 'visual_face'
+  | 'visual_body'
+  | 'mouth_sync'
+  | 'create_export';
+
 export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
 
-export interface JobProgress {
-  jobId: string;
-  projectId: string;
-  status: JobStatus;
-  progressPercent: number;
-  stepMessage?: string;
-  error?: string;
-  resultUrl?: string;
-}
-
-// 4. Credits & Billing
-export interface CreditBalance {
-  userId: string;
-  availableCredits: number;
-  tier: 'free' | 'creator' | 'pro' | 'studio';
-}
-
-export interface CreditTransaction {
+export interface InferenceJob {
   id: string;
   userId: string;
-  amount: number;
-  type: 'deduction' | 'refund' | 'topup' | 'subscription_grant';
-  reason: string;
-  jobId?: string;
-  timestamp: string;
+  projectId?: string | null;
+  type: JobType;
+  status: JobStatus;
+  provider: 'mock' | 'modal' | 'fal' | 'ffmpeg';
+  progressPercent: number;
+  stepMessage?: string | null;
+  inputPayload: Record<string, unknown>;
+  outputAssetId?: string | null;
+  outputUrl?: string | null;
+  errorMessage?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
-

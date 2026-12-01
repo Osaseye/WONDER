@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
+import { getSupabaseClient } from '@/lib/supabase';
 
 interface OtpLocationState {
   email?: string;
@@ -71,7 +72,7 @@ export const VerifyOtpPage: React.FC = () => {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = digits.join('');
     if (code.length < OTP_LENGTH) {
@@ -81,6 +82,32 @@ export const VerifyOtpPage: React.FC = () => {
 
     setError(null);
     setSubmitting(true);
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { error: otpErr } = await supabase.auth.verifyOtp({
+        email,
+        token: code,
+        type: flow === 'reset' ? 'recovery' : 'signup',
+      });
+      setSubmitting(false);
+      if (otpErr) {
+        setError(otpErr.message);
+        return;
+      }
+      if (flow === 'reset') {
+        toast.success('Code verified', {
+          description: 'Choose a new password for your account.',
+        });
+        navigate('/reset-password', { state: { email } });
+      } else {
+        toast.success('Account verified', {
+          description: 'Let’s configure your WONDER studio workspace.',
+        });
+        navigate('/onboarding');
+      }
+      return;
+    }
+
     window.setTimeout(() => {
       setSubmitting(false);
       if (flow === 'reset') {
@@ -97,8 +124,15 @@ export const VerifyOtpPage: React.FC = () => {
     }, 550);
   };
 
-  const handleResend = () => {
+  const handleResend = async () => {
     setResendTimer(30);
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.auth.resend({
+        type: 'signup',
+        email,
+      });
+    }
     toast.info('New code sent', {
       description: `A fresh 6-digit code was sent to ${email}.`,
     });

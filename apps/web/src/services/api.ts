@@ -1,0 +1,179 @@
+import { getAccessToken } from '@/lib/supabase';
+
+const API_BASE =
+  ((import.meta.env.VITE_API_URL as string | undefined) || 'http://localhost:4000').replace(
+    /\/$/,
+    ''
+  );
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = await getAccessToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(errBody.error || `API request failed (${res.status})`);
+  }
+
+  return (await res.json()) as T;
+}
+
+export interface UploadedMediaAsset {
+  id: string;
+  r2Key: string;
+  publicUrl?: string | null;
+  name: string;
+  kind: 'audio' | 'video' | 'image';
+}
+
+/**
+ * Direct Browser -> Cloudflare R2 upload via presigned PUT URL from apps/api.
+ */
+export async function uploadFileToR2(
+  file: File,
+  options: {
+    kind: 'audio' | 'video' | 'image';
+    originStudio: 'overview' | 'voice' | 'visual' | 'create';
+    projectId?: string;
+    durationSeconds?: number;
+  }
+): Promise<UploadedMediaAsset> {
+  const contentType = file.type || 'application/octet-stream';
+
+  // 1. Request presigned PUT URL from apps/api
+  const signed = await apiRequest<{
+    uploadUrl: string;
+    r2Key: string;
+    publicUrl: string | null;
+  }>('/api/v1/assets/upload-url', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: file.name,
+      contentType,
+      kind: options.kind,
+      originStudio: options.originStudio,
+      sizeBytes: file.size,
+      projectId: options.projectId,
+    }),
+  });
+
+  // 2. Upload file bytes directly to Cloudflare R2 (wonder-media)
+  const putRes = await fetch(signed.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body: file,
+  });
+
+  if (!putRes.ok) {
+    throw new Error(`Direct R2 upload failed (${putRes.status})`);
+  }
+
+  // 3. Register confirmed asset in Supabase Postgres
+  const confirmed = await apiRequest<{ asset: UploadedMediaAsset }>(
+    '/api/v1/assets/confirm',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        r2Key: signed.r2Key,
+        name: file.name,
+        kind: options.kind,
+        mimeType: contentType,
+        sizeBytes: file.size,
+        durationSeconds: options.durationSeconds,
+        originStudio: options.originStudio,
+        projectId: options.projectId,
+        publicUrl: signed.publicUrl,
+      }),
+    }
+  );
+
+  return confirmed.asset;
+}
+
+export const wonderApi = {
+  health: () => apiRequest<{ status: string; integrations: Record<string, string> }>('/health'),
+
+  getMe: () => apiRequest<{ profile: Record<string, unknown> }>('/api/v1/auth/me'),
+
+  saveOnboarding: (payload: {
+    displayName?: string;
+    role: string;
+    languages: string[];
+    goals: string[];
+  }) =>
+    apiRequest<{ saved: boolean; profile: Record<string, unknown> }>(
+      '/api/v1/auth/onboarding',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+
+  listAssets: (params?: { kind?: string; originStudio?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.kind) qs.set('kind', params.kind);
+    if (params?.originStudio) qs.set('originStudio', params.originStudio);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest<{ assets: UploadedMediaAsset[] }>(`/api/v1/assets${suffix}`);
+  },
+
+  requestVoiceTts: (payload: {
+    script: string;
+    voiceId: string;
+    speed: number;
+    stability: number;
+    expressiveness: number;
+    format: 'WAV 48kHz' | 'MP3 320k';
+  }) => apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/tts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+
+  requestVisualGenerate: (payload: {
+    scope: 'face' | 'body';
+    sourceAssetIds: string[];
+    drivingVideoAssetId: string;
+    resolution: '1080p' | '4K';
+  }) =>
+    apiRequest<{ job: { id: string; status: string } }>('/api/v1/visual/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createProject: (payload: { title: string; timeline?: Record<string, unknown> }) =>
+    apiRequest<{ project: { id: string; title: string } }>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  requestMouthSync: (projectId: string, payload: Record<string, unknown>) =>
+    apiRequest<{ job: { id: string; status: string } }>(
+      `/api/v1/projects/${projectId}/mouth-sync`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  requestProjectExport: (projectId: string, payload: Record<string, unknown>) =>
+    apiRequest<{ job: { id: string; status: string } }>(
+      `/api/v1/projects/${projectId}/export`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  getJob: (jobId: string) =>
+    apiRequest<{
+      job: {
+        id: string;
+        status: string;
+        progressPercent?: number;
+        outputUrl?: string | null;
+        errorMessage?: string | null;
+      };
+    }>(`/api/v1/jobs/${jobId}`),
+};

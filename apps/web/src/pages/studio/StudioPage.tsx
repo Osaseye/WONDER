@@ -20,6 +20,7 @@ import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
 import { StudioAssistant } from '@/components/studio/StudioAssistant';
 import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
+import { wonderApi } from '@/services/api';
 import {
   INITIAL_RENDERS,
   INITIAL_VISUAL_RENDERS,
@@ -109,7 +110,7 @@ export const StudioPage: React.FC = () => {
     return () => window.clearInterval(id);
   }, [cloneRecording]);
 
-  const handleGenerateTts = () => {
+  const handleGenerateTts = async () => {
     const trimmed = script.trim();
     if (!trimmed) {
       toast('Script is empty', {
@@ -120,31 +121,62 @@ export const StudioPage: React.FC = () => {
 
     setOpenSheet('none');
     setGenerating(true);
-    window.setTimeout(() => {
-      const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
-      const newRender: StudioRender = {
-        id: `render-${Date.now()}`,
-        title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
-        voiceName: selectedVoice.name,
-        mode: 'TTS',
-        durationSec: duration,
+
+    let resolvedAudioUrl: string | null = null;
+    try {
+      const { job } = await wonderApi.requestVoiceTts({
+        script: trimmed,
+        voiceId: selectedVoice.id,
+        speed,
+        stability,
+        expressiveness,
         format,
-        createdAt: 'Just now',
-        scriptText: trimmed,
-        bars: Array.from({ length: 24 }, (_, idx) =>
-          Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
-        ),
-      };
-      setRenders((prev) => [newRender, ...prev]);
-      setActiveRenderId(newRender.id);
-      setCharsUsed((prev) => prev + trimmed.length);
-      setGenerating(false);
-      setDockVisible(true);
-      setIsPlaying(true);
-      toast.success('Voice rendered', {
-        description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
       });
-    }, 600);
+
+      // Poll up to 15s for real Modal GPU worker output from Cloudflare R2
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise((r) => window.setTimeout(r, 1000));
+        const polled = await wonderApi.getJob(job.id);
+        if (polled.job.status === 'completed' && polled.job.outputUrl) {
+          resolvedAudioUrl = polled.job.outputUrl;
+          break;
+        }
+        if (polled.job.status === 'failed') {
+          throw new Error(polled.job.errorMessage || 'Voice synthesis failed');
+        }
+        if (attempt >= 1 && !polled.job.outputUrl && polled.job.status === 'processing') {
+          // If still on local mock adapter, exit poll cleanly after 2s
+          break;
+        }
+      }
+    } catch {
+      // Fall back gracefully to local studio preview when API/Modal is offline
+    }
+
+    const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
+    const newRender: StudioRender = {
+      id: `render-${Date.now()}`,
+      title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
+      voiceName: selectedVoice.name,
+      mode: 'TTS',
+      durationSec: duration,
+      format,
+      createdAt: 'Just now',
+      scriptText: trimmed,
+      audioUrl: resolvedAudioUrl,
+      bars: Array.from({ length: 24 }, (_, idx) =>
+        Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
+      ),
+    };
+    setRenders((prev) => [newRender, ...prev]);
+    setActiveRenderId(newRender.id);
+    setCharsUsed((prev) => prev + trimmed.length);
+    setGenerating(false);
+    setDockVisible(true);
+    setIsPlaying(true);
+    toast.success(resolvedAudioUrl ? 'Voice rendered on GPU' : 'Voice rendered', {
+      description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
+    });
   };
 
   const handleSaveClone = () => {

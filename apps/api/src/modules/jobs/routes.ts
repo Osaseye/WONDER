@@ -1,0 +1,104 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { env } from '../../config/env.js';
+import { getSupabaseAdmin } from '../../db/supabase.js';
+import { requireAuth } from '../auth/middleware.js';
+
+const webhookSchema = z.object({
+  status: z.enum(['processing', 'completed', 'failed']),
+  progressPercent: z.number().int().min(0).max(100).optional(),
+  stepMessage: z.string().max(240).optional(),
+  outputUrl: z.string().url().optional(),
+  outputAssetId: z.string().uuid().optional(),
+  errorMessage: z.string().max(500).optional(),
+});
+
+export async function jobRoutes(app: FastifyInstance) {
+  // List recent jobs for current user
+  app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return { jobs: [], mode: 'dev-fallback' };
+
+    const { data, error } = await supabase
+      .from('jobs')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to list jobs', details: error.message });
+    }
+    return { jobs: data };
+  });
+
+  // Poll a single job status
+  app.get('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return {
+        job: {
+          id,
+          status: 'completed',
+          progressPercent: 100,
+          stepMessage: 'Mock job complete',
+        },
+        mode: 'dev-fallback',
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('jobs')
+      .select('*')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .single();
+
+    if (error || !data) {
+      return reply.status(404).send({ error: 'Job not found' });
+    }
+    return { job: data };
+  });
+
+  // Signed GPU Worker Callback Webhook (Modal / RunPod / FFmpeg calls this when done)
+  app.post('/:id/webhook', async (request, reply) => {
+    const secret = request.headers['x-wonder-webhook-secret'];
+    if (secret !== env.WORKER_WEBHOOK_SECRET) {
+      return reply.status(401).send({ error: 'Invalid worker webhook secret' });
+    }
+
+    const { id } = request.params as { id: string };
+    const parsed = webhookSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid webhook payload', issues: parsed.error.issues });
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { acknowledged: true, jobId: id, mode: 'dev-fallback' };
+    }
+
+    const { error } = await supabase
+      .from('jobs')
+      .update({
+        status: parsed.data.status,
+        progress_percent:
+          parsed.data.progressPercent ?? (parsed.data.status === 'completed' ? 100 : undefined),
+        step_message: parsed.data.stepMessage,
+        output_url: parsed.data.outputUrl,
+        output_asset_id: parsed.data.outputAssetId,
+        error_message: parsed.data.errorMessage,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to update job', details: error.message });
+    }
+
+    return { acknowledged: true, jobId: id };
+  });
+}

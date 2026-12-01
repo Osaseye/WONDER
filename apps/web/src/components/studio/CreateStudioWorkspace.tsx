@@ -24,6 +24,7 @@ import {
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import type { StudioRender, VisualRender } from '@/data/studioVoices';
+import { uploadFileToR2 } from '@/services/api';
 import stageVideoImg from '@/assets/stage-video.jpg';
 import faceMorphA from '@/assets/face-morph-a.jpg';
 import faceMorphB from '@/assets/face-morph-b.jpg';
@@ -583,6 +584,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       'append'
     );
     e.target.value = '';
+
+    // Upload directly to Cloudflare R2 (wonder-media) + register in Supabase Postgres
+    uploadFileToR2(file, { kind: 'video', originStudio: 'create' })
+      .then((asset) => {
+        toast.success('Synced to Cloudflare R2', {
+          description: `${asset.name} stored in wonder-media.`,
+        });
+      })
+      .catch(() => {
+        // Local blob preview still works offline/unauthenticated
+      });
   };
 
   const handleUploadAudio = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -602,6 +614,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       audioSlices.length > 0 && audioSlices2.length === 0 ? 'stack' : 'append'
     );
     e.target.value = '';
+
+    // Upload directly to Cloudflare R2 (wonder-media) + register in Supabase Postgres
+    uploadFileToR2(file, { kind: 'audio', originStudio: 'create' })
+      .then((asset) => {
+        toast.success('Audio synced to Cloudflare R2', {
+          description: `${asset.name} stored in wonder-media.`,
+        });
+      })
+      .catch(() => {
+        // Local audio slice still works offline/unauthenticated
+      });
   };
 
   const handleAiMouthSync = () => {

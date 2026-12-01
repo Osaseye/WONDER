@@ -17,6 +17,7 @@ export interface StudioRender {
   format: 'WAV 48kHz' | 'MP3 320k';
   createdAt: string;
   scriptText?: string;
+  audioUrl?: string | null;
   bars: number[];
 }
 
