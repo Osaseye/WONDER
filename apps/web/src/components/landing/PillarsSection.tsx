@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from '@phosphor-icons/react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import studioVoiceImg from '@/assets/studio/studio-voice.png';
 import landingVisualStudioImg from '@/assets/landing-visual-studio.jpg';
+import landingVisualBodyImg from '@/assets/landing-visual-body.jpg';
 import landingVisualAnglesImg from '@/assets/landing-visual-angles.jpg';
 import studioCreateImg from '@/assets/studio/studio-create.png';
 
@@ -27,6 +29,7 @@ const StudioScreenshotFrame: React.FC<StudioFrameProps> = ({
 );
 
 export const PillarsSection: React.FC = () => {
+  const [visualMode, setVisualMode] = useState<'face' | 'body'>('face');
   const [showAnglesPreview, setShowAnglesPreview] = useState(false);
 
   return (
@@ -86,22 +89,68 @@ export const PillarsSection: React.FC = () => {
             </div>
           </div>
 
-          {/* 02 · Visual Studio (Face Only & Full Body + Hover Extra Reference Angles) */}
+          {/* 02 · Visual Studio (Face Only & Full Body Toggle + Hover Extra Reference Angles) */}
           <div
             id="visual"
             className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center scroll-mt-28"
           >
-            <div className="lg:col-span-7 order-2 lg:order-1 space-y-3">
+            <div className="lg:col-span-7 order-2 lg:order-1 space-y-3.5">
+              {/* Animated Face Only / Full Body Pill Toggle */}
+              <div className="inline-flex items-center p-1 rounded-full border border-line bg-canvas-recessed/70">
+                {(
+                  [
+                    { id: 'face', label: 'Face Only · 20t' },
+                    { id: 'body', label: 'Full Body · 40t' },
+                  ] as const
+                ).map((mode) => {
+                  const active = visualMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => {
+                        setVisualMode(mode.id);
+                        setShowAnglesPreview(false);
+                      }}
+                      className={`relative px-4 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                        active ? 'text-white' : 'text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="visualModePill"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-full bg-ink shadow-sm"
+                        />
+                      )}
+                      <span className="relative z-10">{mode.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               <div
                 onClick={() => setShowAnglesPreview((prev) => !prev)}
                 className="group relative rounded-2xl border border-line bg-white overflow-hidden shadow-[0_24px_64px_-24px_rgba(10,10,11,0.12)] cursor-pointer"
               >
-                <img
-                  src={landingVisualStudioImg}
-                  alt="WONDER Visual Studio interface showing Face Only and Full Body modes, Source Face photo, Driving Video, Add extra angles (1/4), and Generate Video button"
-                  className="w-full h-auto block select-none"
-                  loading="lazy"
-                />
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.img
+                    key={visualMode}
+                    src={visualMode === 'face' ? landingVisualStudioImg : landingVisualBodyImg}
+                    alt={
+                      visualMode === 'face'
+                        ? 'WONDER Visual Studio Face Only interface showing Source Face photo, Driving Video, Add extra angles (1/4), and Generate Video 20 tokens'
+                        : 'WONDER Visual Studio Full Body interface showing Source Body photo, Driving Video, Add extra angles (1/4), and Generate Video 40 tokens'
+                    }
+                    initial={{ opacity: 0, y: 6, scale: 0.992 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.992 }}
+                    transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                    className="w-full h-auto block select-none"
+                    loading="lazy"
+                  />
+                </AnimatePresence>
+
                 <img
                   src={landingVisualAnglesImg}
                   alt="WONDER Visual Studio Extra Reference Angles modal showing Left 3/4, Right 3/4, and Talking / Smile upload slots"
@@ -115,7 +164,7 @@ export const PillarsSection: React.FC = () => {
               </div>
               <div className="flex items-center justify-between text-[11px] font-mono text-ink-muted px-1">
                 <span>Hover (or tap) preview to see Extra Reference Angles (1/4)</span>
-                <span>Face · 20t / Body · 40t</span>
+                <span>{visualMode === 'face' ? 'FaceEngine · 20t' : 'MotionEngine · 40t'}</span>
               </div>
             </div>
 
