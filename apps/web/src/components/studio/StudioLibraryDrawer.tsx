@@ -28,6 +28,7 @@ interface StudioLibraryDrawerProps {
   renders: StudioRender[];
   activeRenderId: string | null;
   onPlayRender: (id: string) => void;
+  onDeleteRender?: (id: string) => void;
   onPlayCreationAudio: (job: {
     id: string;
     title: string;
@@ -82,6 +83,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   renders,
   activeRenderId,
   onPlayRender,
+  onDeleteRender,
   onPlayCreationAudio,
   roleLabel,
   planTier,
@@ -119,6 +121,19 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       active = false;
     };
   }, [open]);
+
+  const handleDeleteCreation = async (jobId: string) => {
+    try {
+      await wonderApi.deleteJob(jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setExpandedVideoJobId((prev) => (prev === jobId ? null : prev));
+      toast.success('Creation deleted');
+    } catch (err) {
+      toast.error('Failed to delete creation', {
+        description: err instanceof Error ? err.message : 'Try again shortly.',
+      });
+    }
+  };
 
   if (!open) return null;
 
@@ -285,44 +300,55 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                             </div>
                           </div>
 
-                          {job.status === 'completed' && outUrl && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              {(isAudio || isVideo) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isAudio) {
-                                      onPlayCreationAudio({
-                                        id: job.id,
-                                        title: JOB_TYPE_LABELS[job.type] ?? 'Audio Master',
-                                        outputUrl: outUrl,
-                                      });
-                                    } else {
-                                      setExpandedVideoJobId((prev) =>
-                                        prev === job.id ? null : job.id
-                                      );
-                                    }
-                                  }}
-                                  aria-label={isAudio ? 'Play audio master' : 'Preview video'}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
-                                >
-                                  <Play weight="fill" className="w-3 h-3" />
-                                  <span>{isAudio ? 'Play' : expanded ? 'Hide' : 'Preview'}</span>
-                                </button>
-                              )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {job.status === 'completed' && outUrl && (
+                              <>
+                                {(isAudio || isVideo) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isAudio) {
+                                        onPlayCreationAudio({
+                                          id: job.id,
+                                          title: JOB_TYPE_LABELS[job.type] ?? 'Audio Master',
+                                          outputUrl: outUrl,
+                                        });
+                                      } else {
+                                        setExpandedVideoJobId((prev) =>
+                                          prev === job.id ? null : job.id
+                                        );
+                                      }
+                                    }}
+                                    aria-label={isAudio ? 'Play audio master' : 'Preview video'}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
+                                  >
+                                    <Play weight="fill" className="w-3 h-3" />
+                                    <span>{isAudio ? 'Play' : expanded ? 'Hide' : 'Preview'}</span>
+                                  </button>
+                                )}
 
-                              <a
-                                href={outUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                download
-                                aria-label={`Download ${JOB_TYPE_LABELS[job.type]}`}
-                                className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
-                              >
-                                <DownloadSimple weight="bold" className="w-4 h-4" />
-                              </a>
-                            </div>
-                          )}
+                                <a
+                                  href={outUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  download
+                                  aria-label={`Download ${JOB_TYPE_LABELS[job.type]}`}
+                                  className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                                >
+                                  <DownloadSimple weight="bold" className="w-4 h-4" />
+                                </a>
+                              </>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCreation(job.id)}
+                              aria-label={`Delete ${JOB_TYPE_LABELS[job.type] ?? 'creation'}`}
+                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <Trash weight="bold" className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
 
                         {expanded && outUrl && isVideo && (
@@ -479,31 +505,44 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                           </div>
                         </button>
 
-                        {item.audioUrl ? (
-                          <a
-                            href={item.audioUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            download
-                            aria-label={`Download ${item.title}`}
-                            className="p-2.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
-                          >
-                            <DownloadSimple weight="bold" className="w-4 h-4" />
-                          </a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              toast.success('Export ready', {
-                                description: `Downloading ${item.title} (${item.format}).`,
-                              })
-                            }
-                            aria-label={`Download ${item.title}`}
-                            className="p-2.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
-                          >
-                            <DownloadSimple weight="bold" className="w-4 h-4" />
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {item.audioUrl ? (
+                            <a
+                              href={item.audioUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              download
+                              aria-label={`Download ${item.title}`}
+                              className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <DownloadSimple weight="bold" className="w-4 h-4" />
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toast.success('Export ready', {
+                                  description: `Downloading ${item.title} (${item.format}).`,
+                                })
+                              }
+                              aria-label={`Download ${item.title}`}
+                              className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <DownloadSimple weight="bold" className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          {onDeleteRender && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRender(item.id)}
+                              aria-label={`Delete ${item.title}`}
+                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <Trash weight="bold" className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

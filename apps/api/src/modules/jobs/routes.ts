@@ -13,6 +13,9 @@ const webhookSchema = z.object({
   errorMessage: z.string().max(500).optional(),
 });
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function jobRoutes(app: FastifyInstance) {
   // List recent jobs for current user
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -61,6 +64,32 @@ export async function jobRoutes(app: FastifyInstance) {
       return reply.status(404).send({ error: 'Job not found' });
     }
     return { job: data };
+  });
+
+  // Delete an owned creation / job record
+  app.delete('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID_REGEX.test(id)) {
+      return reply.status(400).send({ error: 'Invalid job ID' });
+    }
+
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { deleted: true, id, mode: 'dev-fallback' };
+    }
+
+    const { error } = await supabase
+      .from('jobs')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to delete creation', details: error.message });
+    }
+
+    return { deleted: true, id };
   });
 
   // Signed GPU Worker Callback Webhook (Modal / RunPod / FFmpeg calls this when done)

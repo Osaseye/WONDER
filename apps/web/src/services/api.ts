@@ -241,6 +241,11 @@ export const wonderApi = {
 
   getJob: (jobId: string) => apiRequest<{ job: JobRecord }>(`/api/v1/jobs/${jobId}`),
 
+  deleteJob: (jobId: string) =>
+    apiRequest<{ deleted: boolean; id: string }>(`/api/v1/jobs/${jobId}`, {
+      method: 'DELETE',
+    }),
+
   getBillingBalance: () =>
     apiRequest<{
       tier: 'starter' | 'creator' | 'studio';

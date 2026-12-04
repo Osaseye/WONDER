@@ -1449,6 +1449,15 @@ export const StudioPage: React.FC = () => {
           setIsPlaying(true);
           setLibraryOpen(false);
         }}
+        onDeleteRender={(id) => {
+          setRenders((prev) => prev.filter((r) => r.id !== id));
+          if (activeRenderId === id) {
+            setIsPlaying(false);
+            setDockVisible(false);
+            setActiveRenderId(null);
+          }
+          toast.success('Session render removed');
+        }}
         onPlayCreationAudio={({ id, title, outputUrl }) => {
           const existing = renders.find((r) => r.id === id);
           if (!existing) {
