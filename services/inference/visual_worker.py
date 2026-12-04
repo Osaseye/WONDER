@@ -7,8 +7,6 @@ Handles:
 Uses cached checkpoints on Modal Volume `wonder-model-weights` (`/weights/liveportrait`).
 """
 
-from __future__ import annotations
-
 import os
 import subprocess
 import tempfile

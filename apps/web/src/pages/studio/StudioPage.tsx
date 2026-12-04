@@ -229,6 +229,20 @@ export const StudioPage: React.FC = () => {
     return true;
   };
 
+  const refundLocalOptimistic = (cost: number, reason: string) => {
+    setTokenBalance((prev) => prev + cost);
+    setTokenTransactions((prev) => [
+      {
+        id: `refund-local-${Date.now()}`,
+        amount: cost,
+        type: 'refund',
+        reason,
+        createdAt: 'Just now',
+      },
+      ...prev.slice(0, 24),
+    ]);
+  };
+
   const handleBuyPack = async (packId: string) => {
     const pack = WONDER_TOPUP_PACKS.find((p) => p.id === packId);
     if (!pack) return;
@@ -359,24 +373,19 @@ export const StudioPage: React.FC = () => {
   }, [cloneRecording, stopMicRecording]);
 
   const pollAudioJobUrl = async (jobId: string, fallbackError: string): Promise<string | null> => {
-    for (let attempt = 0; attempt < 25; attempt++) {
+    for (let attempt = 0; attempt < 45; attempt++) {
       await new Promise((r) => window.setTimeout(r, 1000));
       const polled = await wonderApi.getJob(jobId);
       const outputUrl = polled.job.outputUrl ?? polled.job.output_url ?? null;
       const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
-      if (polled.job.status === 'completed' && outputUrl) {
+      if (polled.job.status === 'completed') {
         return outputUrl;
       }
       if (polled.job.status === 'failed') {
         throw new Error(errorMsg || fallbackError);
       }
-      if (attempt >= 1 && !outputUrl && polled.job.status === 'processing') {
-        // Exit poll early if running against local mock adapter
-        const step = polled.job.stepMessage ?? polled.job.step_message ?? '';
-        if (step.toLowerCase().includes('mock')) break;
-      }
     }
-    return null;
+    throw new Error('GPU render timed out — check Creations in Library shortly.');
   };
 
   const handleGenerateTts = async () => {
@@ -395,7 +404,7 @@ export const StudioPage: React.FC = () => {
     setOpenSheet('none');
     setGenerating(true);
 
-    let resolvedAudioUrl: string | null = null;
+    let jobDispatched = false;
     try {
       const { job } = await wonderApi.requestVoiceTts({
         script: trimmed,
@@ -405,34 +414,43 @@ export const StudioPage: React.FC = () => {
         expressiveness,
         format,
       });
-      resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice synthesis failed');
-    } catch {
-      // Fall back gracefully to local studio preview when API/Modal is offline
-    }
+      jobDispatched = true;
+      const resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice synthesis failed');
+      if (!resolvedAudioUrl) {
+        throw new Error('No audio file URL returned by VoiceEngine.');
+      }
 
-    const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
-    const newRender: StudioRender = {
-      id: `render-${Date.now()}`,
-      title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
-      voiceName: selectedVoice.name,
-      mode: 'TTS',
-      durationSec: duration,
-      format,
-      createdAt: 'Just now',
-      scriptText: trimmed,
-      audioUrl: resolvedAudioUrl,
-      bars: Array.from({ length: 24 }, (_, idx) =>
-        Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
-      ),
-    };
-    setRenders((prev) => [newRender, ...prev]);
-    setActiveRenderId(newRender.id);
-    setGenerating(false);
-    setDockVisible(true);
-    setIsPlaying(true);
-    toast.success(resolvedAudioUrl ? 'Voice rendered on GPU' : 'Voice rendered', {
-      description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
-    });
+      const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
+      const newRender: StudioRender = {
+        id: `render-${Date.now()}`,
+        title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
+        voiceName: selectedVoice.name,
+        mode: 'TTS',
+        durationSec: duration,
+        format,
+        createdAt: 'Just now',
+        scriptText: trimmed,
+        audioUrl: resolvedAudioUrl,
+        bars: Array.from({ length: 24 }, (_, idx) =>
+          Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
+        ),
+      };
+      setRenders((prev) => [newRender, ...prev]);
+      setActiveRenderId(newRender.id);
+      setDockVisible(true);
+      setIsPlaying(true);
+      toast.success('Voice rendered on GPU', {
+        description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
+      });
+    } catch (err) {
+      if (!jobDispatched) {
+        refundLocalOptimistic(ttsTokenCost, 'Reverted failed Voice TTS request');
+      }
+      const message = err instanceof Error ? err.message : 'Unable to reach VoiceEngine';
+      toast.error('Voice synthesis failed', { description: message });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const handleSaveClone = async () => {
@@ -443,7 +461,7 @@ export const StudioPage: React.FC = () => {
       });
       return;
     }
-    if (!cloneFileObj && !cloneReady && !cloneFile) {
+    if (!cloneFileObj) {
       toast('Add a reference sample', {
         description: 'Record a 10-second sample or upload an audio clip first.',
       });
@@ -456,56 +474,53 @@ export const StudioPage: React.FC = () => {
 
     setGenerating(true);
     const accent = profile.languages?.[0] ?? 'Nigerian English';
-    let createdVoiceId = `custom-${Date.now()}`;
-    let normalizedViaGpu = false;
+    let jobDispatched = false;
 
     try {
-      if (cloneFileObj) {
-        const asset = await uploadFileToR2(cloneFileObj, {
-          kind: 'audio',
-          originStudio: 'voice',
-        });
-        const res = await wonderApi.requestVoiceClone({
-          name,
-          accent,
-          referenceAssetId: asset.id,
-          consentConfirmed: true,
-        });
-        if (res.voice?.id) {
-          createdVoiceId = res.voice.id;
-        }
-        normalizedViaGpu = true;
-      }
-    } catch {
-      // Allow local fallback voice entry if unauthenticated or offline
-    }
+      const asset = await uploadFileToR2(cloneFileObj, {
+        kind: 'audio',
+        originStudio: 'voice',
+      });
+      const res = await wonderApi.requestVoiceClone({
+        name,
+        accent,
+        referenceAssetId: asset.id,
+        consentConfirmed: true,
+      });
+      jobDispatched = true;
+      await pollAudioJobUrl(res.job.id, 'Voice cloning failed');
 
-    const newVoice: StudioVoice = {
-      id: createdVoiceId,
-      name,
-      accent,
-      style: 'Consent-Verified Clone',
-      isCustom: true,
-    };
-    setVoices((prev) => [newVoice, ...prev]);
-    setSelectedVoiceId(newVoice.id);
-    setCloneName('');
-    setCloneReady(false);
-    setCloneFile(null);
-    setCloneFileObj(null);
-    setCloneSeconds(0);
-    setGenerating(false);
-    setVoiceMode('tts');
-    toast.success(
-      normalizedViaGpu ? 'Voice profile cloning on GPU' : 'Voice profile created',
-      {
-        description: `${name} is now active in Voice Studio.`,
+      const newVoice: StudioVoice = {
+        id: res.voice?.id || `custom-${Date.now()}`,
+        name,
+        accent,
+        style: 'Consent-Verified Clone',
+        isCustom: true,
+      };
+      setVoices((prev) => [newVoice, ...prev]);
+      setSelectedVoiceId(newVoice.id);
+      setCloneName('');
+      setCloneReady(false);
+      setCloneFile(null);
+      setCloneFileObj(null);
+      setCloneSeconds(0);
+      setVoiceMode('tts');
+      toast.success('Voice profile saved', {
+        description: `${name} normalized on GPU and active in Voice Studio.`,
+      });
+    } catch (err) {
+      if (!jobDispatched) {
+        refundLocalOptimistic(TOKEN_COSTS.voiceClone, 'Reverted failed Voice Clone request');
       }
-    );
+      const message = err instanceof Error ? err.message : 'Unable to save voice clone';
+      toast.error('Voice cloning failed', { description: message });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const handleConvertVoice = async () => {
-    if (!convertFile) {
+    if (!convertFile || !convertFileObj) {
       toast('Select a source recording', {
         description: 'Upload a vocal take to convert.',
       });
@@ -519,48 +534,52 @@ export const StudioPage: React.FC = () => {
     setOpenSheet('none');
     setGenerating(true);
 
-    let resolvedAudioUrl: string | null = null;
+    let jobDispatched = false;
     try {
-      if (convertFileObj) {
-        const uploaded = await uploadFileToR2(convertFileObj, {
-          kind: 'audio',
-          originStudio: 'voice',
-        });
-        const { job } = await wonderApi.requestVoiceConvert({
-          sourceAssetId: uploaded.id,
-          targetVoiceId: selectedVoice.id,
-          format,
-        });
-        resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice conversion failed');
+      const uploaded = await uploadFileToR2(convertFileObj, {
+        kind: 'audio',
+        originStudio: 'voice',
+      });
+      const { job } = await wonderApi.requestVoiceConvert({
+        sourceAssetId: uploaded.id,
+        targetVoiceId: selectedVoice.id,
+        format,
+      });
+      jobDispatched = true;
+      const resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice conversion failed');
+      if (!resolvedAudioUrl) {
+        throw new Error('No audio file URL returned by VoiceEngine.');
       }
-    } catch {
-      // Fall back cleanly if offline or unauthenticated
-    }
 
-    const newRender: StudioRender = {
-      id: `convert-${Date.now()}`,
-      title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
-      voiceName: selectedVoice.name,
-      mode: 'Convert',
-      durationSec: 16,
-      format,
-      createdAt: 'Just now',
-      audioUrl: resolvedAudioUrl,
-      bars: Array.from({ length: 24 }, (_, idx) =>
-        Math.round(32 + ((idx * 29 + 19) % 60))
-      ),
-    };
-    setRenders((prev) => [newRender, ...prev]);
-    setActiveRenderId(newRender.id);
-    setGenerating(false);
-    setDockVisible(true);
-    setIsPlaying(true);
-    toast.success(
-      resolvedAudioUrl ? 'Voice converted on GPU' : 'Voice converted',
-      {
+      const newRender: StudioRender = {
+        id: `convert-${Date.now()}`,
+        title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
+        voiceName: selectedVoice.name,
+        mode: 'Convert',
+        durationSec: 16,
+        format,
+        createdAt: 'Just now',
+        audioUrl: resolvedAudioUrl,
+        bars: Array.from({ length: 24 }, (_, idx) =>
+          Math.round(32 + ((idx * 29 + 19) % 60))
+        ),
+      };
+      setRenders((prev) => [newRender, ...prev]);
+      setActiveRenderId(newRender.id);
+      setDockVisible(true);
+      setIsPlaying(true);
+      toast.success('Voice converted on GPU', {
         description: `Transferred to ${selectedVoice.name} (${format}).`,
+      });
+    } catch (err) {
+      if (!jobDispatched) {
+        refundLocalOptimistic(TOKEN_COSTS.voiceConvert, 'Reverted failed Voice Convert request');
       }
-    );
+      const message = err instanceof Error ? err.message : 'Unable to convert voice';
+      toast.error('Voice conversion failed', { description: message });
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const handleUpgrade = () => {

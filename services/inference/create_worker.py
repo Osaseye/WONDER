@@ -8,8 +8,6 @@ Deploy:
   modal deploy services/inference/create_worker.py
 """
 
-from __future__ import annotations
-
 import os
 import subprocess
 import tempfile

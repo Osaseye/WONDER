@@ -9,8 +9,6 @@ Deploy:
   modal deploy services/inference/voice_worker.py
 """
 
-from __future__ import annotations
-
 import io
 import os
 import subprocess
