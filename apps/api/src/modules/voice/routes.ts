@@ -194,4 +194,29 @@ export async function voiceRoutes(app: FastifyInstance) {
 
     return reply.status(202).send({ job });
   });
+
+  app.delete('/profiles/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID_REGEX.test(id)) {
+      return reply.status(400).send({ error: 'Invalid voice profile ID' });
+    }
+
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { deleted: true, id, mode: 'dev-fallback' };
+    }
+
+    const { error } = await supabase
+      .from('voices')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to delete voice profile', details: error.message });
+    }
+
+    return { deleted: true, id };
+  });
 }

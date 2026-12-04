@@ -27,8 +27,10 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   onClose,
 }) => {
   const [currentTime, setCurrentTime] = useState(0);
+  const [realDurationSec, setRealDurationSec] = useState<number | null>(null);
   const onPauseRef = useRef(onPause);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const effectiveDuration = realDurationSec && realDurationSec > 0 ? realDurationSec : render.durationSec;
 
   useEffect(() => {
     onPauseRef.current = onPause;
@@ -72,13 +74,13 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
 
   // Cleanly stop playback when reaching the end (never inside a setState updater)
   useEffect(() => {
-    if (!render.audioUrl && isPlaying && currentTime >= render.durationSec) {
+    if (!render.audioUrl && isPlaying && currentTime >= effectiveDuration) {
       onPauseRef.current();
     }
-  }, [isPlaying, currentTime, render.durationSec, render.audioUrl]);
+  }, [isPlaying, currentTime, effectiveDuration, render.audioUrl]);
 
   const progress =
-    render.durationSec > 0 ? Math.min(100, (currentTime / render.durationSec) * 100) : 0;
+    effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   const fmtTime = (s: number) => `00:${String(Math.floor(s)).padStart(2, '0')}`;
 
@@ -86,7 +88,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
     if (isPlaying) {
       onPause();
     } else {
-      if (currentTime >= render.durationSec - 0.1) {
+      if (currentTime >= effectiveDuration - 0.1) {
         setCurrentTime(0);
         if (audioRef.current) audioRef.current.currentTime = 0;
       }
@@ -101,9 +103,25 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   };
 
   const handleSkipForward = () => {
-    const next = Math.min(render.durationSec, currentTime + 5);
+    const next = Math.min(effectiveDuration, currentTime + 5);
     setCurrentTime(next);
     if (audioRef.current) audioRef.current.currentTime = next;
+  };
+
+  const handleExportDownload = () => {
+    if (render.audioUrl) {
+      const link = document.createElement('a');
+      link.href = render.audioUrl;
+      link.target = '_blank';
+      link.rel = 'noreferrer';
+      link.download = `${render.title}.${render.format.includes('MP3') ? 'mp3' : 'wav'}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+    toast.success('Export ready', {
+      description: `Downloading ${render.title} (${render.format}).`,
+    });
   };
 
   return (
@@ -112,6 +130,11 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
         <audio
           ref={audioRef}
           src={render.audioUrl}
+          onLoadedMetadata={(e) => {
+            if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
+              setRealDurationSec(e.currentTarget.duration);
+            }
+          }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onEnded={() => onPauseRef.current()}
           className="hidden"
@@ -166,7 +189,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
               {render.title}
             </div>
             <div className="text-[11px] text-ink-muted truncate">
-              {render.voiceName} · {fmtTime(currentTime)} / {fmtTime(render.durationSec)}
+              {render.voiceName} · {fmtTime(currentTime)} / {fmtTime(effectiveDuration)}
             </div>
           </div>
         </div>
@@ -182,7 +205,9 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              setCurrentTime(pct * render.durationSec);
+              const seekSec = pct * effectiveDuration;
+              setCurrentTime(seekSec);
+              if (audioRef.current) audioRef.current.currentTime = seekSec;
             }}
             title="Click to seek"
           >
@@ -202,7 +227,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
           </div>
 
           <span className="font-mono text-[11px] text-ink-muted tabular-nums w-9">
-            {fmtTime(render.durationSec)}
+            {fmtTime(effectiveDuration)}
           </span>
         </div>
 
@@ -216,11 +241,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
           <button
             type="button"
             data-wonder-target="export-btn"
-            onClick={() =>
-              toast.success('Export ready', {
-                description: `Downloading ${render.title} (${render.format}).`,
-              })
-            }
+            onClick={handleExportDownload}
             aria-label="Export audio"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-canvas-recessed border border-line-strong text-xs font-semibold text-ink transition-colors tactile-press"
           >

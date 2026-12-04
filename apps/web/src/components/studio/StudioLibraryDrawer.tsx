@@ -10,6 +10,7 @@ import {
   ArrowsClockwise,
   FilmSlate,
   Waveform,
+  Trash,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { WONDER_PLANS, type PlanTier } from '@/data/billingConfig';
@@ -22,6 +23,7 @@ interface StudioLibraryDrawerProps {
   voices: StudioVoice[];
   selectedVoiceId: string;
   onSelectVoice: (id: string) => void;
+  onDeleteVoice?: (voice: StudioVoice) => void;
   onStartNewClone: () => void;
   renders: StudioRender[];
   activeRenderId: string | null;
@@ -75,6 +77,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   voices,
   selectedVoiceId,
   onSelectVoice,
+  onDeleteVoice,
   onStartNewClone,
   renders,
   activeRenderId,
@@ -378,34 +381,51 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   {voices.map((voice) => {
                     const selected = voice.id === selectedVoiceId;
                     return (
-                      <button
+                      <div
                         key={voice.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectVoice(voice.id);
-                          onClose();
-                        }}
-                        className="w-full py-5 flex items-center justify-between gap-4 text-left hover:opacity-75 transition-opacity"
+                        className="py-5 flex items-center justify-between gap-3"
                       >
-                        <div className="space-y-1">
-                          <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
-                            <span>{voice.name}</span>
-                            {voice.isCustom && (
-                              <span className="font-mono text-[10px] text-ink-muted">
-                                CLONED
-                              </span>
-                            )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectVoice(voice.id);
+                            onClose();
+                          }}
+                          className="flex-1 min-w-0 text-left hover:opacity-75 transition-opacity"
+                        >
+                          <div className="space-y-1">
+                            <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
+                              <span className="truncate">{voice.name}</span>
+                              {voice.isCustom && (
+                                <span className="font-mono text-[10px] text-ink-muted shrink-0">
+                                  CLONED
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-ink-secondary truncate">
+                              {voice.accent} · {voice.style}
+                            </div>
                           </div>
-                          <div className="text-xs text-ink-secondary">
-                            {voice.accent} · {voice.style}
-                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {selected && (
+                            <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center">
+                              <Check weight="bold" className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                          {onDeleteVoice && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteVoice(voice)}
+                              aria-label={`Delete ${voice.name}`}
+                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <Trash weight="bold" className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
-                        {selected && (
-                          <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center shrink-0">
-                            <Check weight="bold" className="w-3.5 h-3.5" />
-                          </span>
-                        )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

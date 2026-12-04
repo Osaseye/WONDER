@@ -166,6 +166,11 @@ export const wonderApi = {
   listVoiceProfiles: () =>
     apiRequest<{ voices: VoiceProfileRecord[] }>('/api/v1/voice/profiles'),
 
+  deleteVoiceProfile: (voiceId: string) =>
+    apiRequest<{ deleted: boolean; id: string }>(`/api/v1/voice/profiles/${voiceId}`, {
+      method: 'DELETE',
+    }),
+
   requestVoiceTts: (payload: {
     script: string;
     voiceId: string;
