@@ -12,7 +12,7 @@ const API_BASE =
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await getAccessToken();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     ...(init.headers as Record<string, string> | undefined),
   };
   if (token) {
