@@ -974,6 +974,9 @@ export const StudioPage: React.FC = () => {
                   <p className="text-sm text-ink-secondary">
                     Record a clear sample (10–30s recommended, up to 60s) or upload clean studio audio.
                   </p>
+                  <p className="text-xs font-mono text-ink-muted mt-1.5">
+                    Best likeness: 15–25s of natural speech in a quiet room, close to the mic, no background music.
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">

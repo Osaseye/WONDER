@@ -73,6 +73,50 @@ def _download_r2_key(key: str, dest: Path) -> Path:
     return dest
 
 
+def _normalize_reference_wav(raw_path: Path, out_wav: Path, cap_seconds: int = 25) -> Path:
+    """Clean & normalize a voice clip to mono 24kHz 16-bit PCM WAV for Chatterbox."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(raw_path),
+            "-t",
+            str(cap_seconds),
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-c:a",
+            "pcm_s16le",
+            "-af",
+            "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,silenceremove=start_periods=1:start_silence=0.2:start_threshold=-40dB",
+            str(out_wav),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    return out_wav
+
+
+def _resolve_clean_reference_wav(
+    user_id: str,
+    voice_id: str,
+    reference_r2_key: str,
+    tmp: Path,
+) -> Path:
+    """Prefer normalized profile WAV from R2; otherwise download raw clip and clean it."""
+    profile_wav_key = f"users/{user_id}/voice/profiles/{voice_id}.wav"
+    clean_wav = tmp / "ref_clean.wav"
+    raw_dest = tmp / "ref_source"
+    try:
+        _download_r2_key(profile_wav_key, raw_dest)
+    except Exception:
+        _download_r2_key(reference_r2_key, raw_dest)
+    return _normalize_reference_wav(raw_dest, clean_wav)
+
+
 def _upload_audio_to_r2(
     audio_bytes: bytes,
     user_id: str,
@@ -215,36 +259,44 @@ class VoiceEngine:
         script = str(data.get("script", "")).strip()
         voice_id = str(data.get("voiceId", "tunde-ng"))
         speed = float(data.get("speed", 1.0))
+        stability = float(data.get("stability", 75))
+        expressiveness = float(data.get("expressiveness", 65))
         fmt = str(data.get("format", "WAV 48kHz"))
         reference_r2_key = data.get("referenceR2Key")
 
         try:
-            samples = None
-            sample_rate = 24000
-
-            if reference_r2_key:
+            is_cloned_voice = bool(reference_r2_key)
+            if is_cloned_voice:
+                cfg_weight = round(0.45 + (stability / 100.0) * 0.30, 2)
+                temperature = round(0.85 - (stability / 100.0) * 0.30, 2)
+                exaggeration = round(0.20 + (expressiveness / 100.0) * 0.35, 2)
                 _notify_webhook(
                     webhook_url,
                     webhook_secret,
                     {
                         "status": "processing",
                         "progressPercent": 35,
-                        "stepMessage": "Synthesizing cloned voice with Chatterbox TTS on T4 GPU",
+                        "stepMessage": "Synthesizing cloned voice with Chatterbox on T4 GPU",
                     },
                 )
-                try:
-                    with tempfile.TemporaryDirectory() as tmpdir:
-                        ref_path = _download_r2_key(
-                            str(reference_r2_key), Path(tmpdir) / "ref_input"
-                        )
-                        model = self._get_chatterbox_tts()
-                        wav_tensor = model.generate(script, audio_prompt_path=str(ref_path))
-                        samples = wav_tensor.squeeze(0).detach().cpu().numpy()
-                        sample_rate = int(getattr(model, "sr", 24000))
-                except Exception as exc:
-                    print(f"[WONDER VoiceEngine] Chatterbox TTS fallback to Kokoro: {exc}")
-
-            if samples is None:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    ref_wav = _resolve_clean_reference_wav(
+                        user_id,
+                        voice_id,
+                        str(reference_r2_key),
+                        Path(tmpdir),
+                    )
+                    model = self._get_chatterbox_tts()
+                    wav_tensor = model.generate(
+                        script,
+                        audio_prompt_path=str(ref_wav),
+                        cfg_weight=cfg_weight,
+                        temperature=temperature,
+                        exaggeration=exaggeration,
+                    )
+                    samples = wav_tensor.squeeze(0).detach().cpu().numpy()
+                    sample_rate = int(getattr(model, "sr", 24000))
+            else:
                 kokoro_voice = VOICE_PRESET_MAP.get(voice_id, "af_heart")
                 _notify_webhook(
                     webhook_url,
@@ -260,13 +312,18 @@ class VoiceEngine:
             final_bytes, ext = _encode_audio_bytes(samples, sample_rate, fmt)
             output_url = _upload_audio_to_r2(final_bytes, user_id, job_id, ext)
 
+            done_msg = (
+                "Cloned voice master rendered with Chatterbox on T4 GPU"
+                if is_cloned_voice
+                else "Voice master rendered & uploaded to Cloudflare R2"
+            )
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "completed",
                     "progressPercent": 100,
-                    "stepMessage": "Voice master rendered & uploaded to Cloudflare R2",
+                    "stepMessage": done_msg,
                     "outputUrl": output_url,
                 },
             )
@@ -312,29 +369,7 @@ class VoiceEngine:
                 with tempfile.TemporaryDirectory() as tmpdir:
                     tmp = Path(tmpdir)
                     raw_path = _download_r2_key(str(reference_key), tmp / "raw_ref")
-                    norm_path = tmp / "normalized.wav"
-                    subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(raw_path),
-                            "-t",
-                            "30",
-                            "-ac",
-                            "1",
-                            "-ar",
-                            "24000",
-                            "-c:a",
-                            "pcm_s16le",
-                            "-af",
-                            "silenceremove=start_periods=1:start_silence=0.25:start_threshold=-45dB",
-                            str(norm_path),
-                        ],
-                        check=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                    )
+                    norm_path = _normalize_reference_wav(raw_path, tmp / "normalized.wav")
                     key_override = f"users/{user_id}/voice/profiles/{profile_id}.wav"
                     output_url = _upload_audio_to_r2(
                         norm_path.read_bytes(),
@@ -401,30 +436,17 @@ class VoiceEngine:
             with tempfile.TemporaryDirectory() as tmpdir:
                 tmp = Path(tmpdir)
                 src_raw = _download_r2_key(str(source_key), tmp / "src_raw")
-                src_wav = tmp / "src_16k.wav"
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-i",
-                        str(src_raw),
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "24000",
-                        "-c:a",
-                        "pcm_s16le",
-                        str(src_wav),
-                    ],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
+                src_wav = _normalize_reference_wav(src_raw, tmp / "src_clean.wav", cap_seconds=60)
 
-                target_wav = tmp / "target_ref.wav"
                 if target_ref_key:
-                    _download_r2_key(str(target_ref_key), target_wav)
+                    target_wav = _resolve_clean_reference_wav(
+                        user_id,
+                        target_voice_id,
+                        str(target_ref_key),
+                        tmp,
+                    )
                 else:
+                    target_wav = tmp / "target_ref.wav"
                     ref_samples, ref_sr, _ = self._run_kokoro(
                         "Welcome to WONDER studio voice conversion reference.",
                         target_voice_id,
