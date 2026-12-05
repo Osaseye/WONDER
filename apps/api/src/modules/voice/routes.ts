@@ -126,22 +126,53 @@ export async function voiceRoutes(app: FastifyInstance) {
     );
 
     if (supabase) {
-      const { data: voice, error } = await supabase
+      const cleanName = parsed.data.name.trim();
+      const { data: existingVoice } = await supabase
         .from('voices')
-        .insert({
-          user_id: user.id,
-          name: parsed.data.name,
-          accent: parsed.data.accent,
-          style: 'Consent-Verified Clone',
-          is_custom: true,
-          consent_verified: true,
-          reference_asset_id: parsed.data.referenceAssetId,
-        })
-        .select()
-        .single();
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('is_custom', true)
+        .ilike('name', cleanName)
+        .maybeSingle();
 
-      if (error) {
-        return reply.status(500).send({ error: 'Failed to register voice clone', details: error.message });
+      let voice;
+      let error;
+
+      if (existingVoice) {
+        const res = await supabase
+          .from('voices')
+          .update({
+            accent: parsed.data.accent,
+            style: 'Consent-Verified Clone',
+            consent_verified: true,
+            reference_asset_id: parsed.data.referenceAssetId,
+          })
+          .eq('id', existingVoice.id)
+          .eq('user_id', user.id)
+          .select()
+          .single();
+        voice = res.data;
+        error = res.error;
+      } else {
+        const res = await supabase
+          .from('voices')
+          .insert({
+            user_id: user.id,
+            name: cleanName,
+            accent: parsed.data.accent,
+            style: 'Consent-Verified Clone',
+            is_custom: true,
+            consent_verified: true,
+            reference_asset_id: parsed.data.referenceAssetId,
+          })
+          .select()
+          .single();
+        voice = res.data;
+        error = res.error;
+      }
+
+      if (error || !voice) {
+        return reply.status(500).send({ error: 'Failed to register voice clone', details: error?.message });
       }
 
       const job = await createAndDispatchJob({

@@ -80,7 +80,7 @@ function loadHiddenPresetIds(): string[] {
 function buildSortedStarterVoices(preferredLanguages: string[], hiddenIds: string[]): StudioVoice[] {
   const hidden = new Set(hiddenIds);
   const visible = STARTER_VOICES.filter((v) => !hidden.has(v.id));
-  const pool = visible.length > 0 ? visible : STARTER_VOICES.slice(0, 1);
+  const pool = visible;
   if (preferredLanguages.length === 0) return pool;
   return [...pool].sort((a, b) => {
     const aMatch = preferredLanguages.includes(a.accent) ? 0 : 1;
@@ -326,7 +326,8 @@ export const StudioPage: React.FC = () => {
     });
   };
 
-  const selectedVoice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
+  const selectedVoice: StudioVoice = voices.find((v) => v.id === selectedVoiceId) ??
+    voices[0] ?? { id: '', name: 'No voice', accent: 'Clone or restore a voice', style: '' };
   const activeRender = activeRenderId
     ? renders.find((r) => r.id === activeRenderId) ?? null
     : null;
@@ -351,16 +352,16 @@ export const StudioPage: React.FC = () => {
     return () => URL.revokeObjectURL(convertPreviewUrl);
   }, [convertPreviewUrl]);
 
-  const handleDeleteVoice = (voice: StudioVoice) => {
-    if (!voice.isCustom && voices.length <= 1) {
-      toast('Keep at least one voice active', {
-        description: 'Clone your own voice or keep one preset selected.',
-      });
-      return;
-    }
-
+  const handleDeleteVoice = async (voice: StudioVoice) => {
     if (voice.isCustom) {
-      wonderApi.deleteVoiceProfile(voice.id).catch(() => {});
+      try {
+        await wonderApi.deleteVoiceProfile(voice.id);
+      } catch (err) {
+        toast.error('Failed to delete voice', {
+          description: err instanceof Error ? err.message : 'Please try again.',
+        });
+        return;
+      }
     } else {
       const nextHidden = Array.from(new Set([...hiddenPresetIds, voice.id]));
       setHiddenPresetIds(nextHidden);
@@ -495,6 +496,13 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
+    if (!selectedVoice.id) {
+      toast('Select a voice', {
+        description: 'Clone a voice or restore built-in presets first.',
+      });
+      return;
+    }
+
     if (!consumeTokens(ttsTokenCost, `Voice TTS (${trimmed.length} chars)`)) {
       return;
     }
@@ -595,7 +603,7 @@ export const StudioPage: React.FC = () => {
         style: 'Consent-Verified Clone',
         isCustom: true,
       };
-      setVoices((prev) => [newVoice, ...prev]);
+      setVoices((prev) => [newVoice, ...prev.filter((v) => v.id !== newVoice.id)]);
       setSelectedVoiceId(newVoice.id);
       setCloneName('');
       setCloneReady(false);
@@ -621,6 +629,13 @@ export const StudioPage: React.FC = () => {
     if (!convertFile || !convertFileObj) {
       toast('Select a source recording', {
         description: 'Upload a vocal take to convert.',
+      });
+      return;
+    }
+
+    if (!selectedVoice.id) {
+      toast('Select a target voice', {
+        description: 'Clone a voice or restore built-in presets first.',
       });
       return;
     }
@@ -1221,7 +1236,7 @@ export const StudioPage: React.FC = () => {
                     {voices
                       .filter((v) => v.isCustom)
                       .map((voice) => {
-                        const active = voice.id === selectedVoiceId;
+                        const active = voice.id === selectedVoice.id;
                         return (
                           <div
                             key={voice.id}
@@ -1287,7 +1302,7 @@ export const StudioPage: React.FC = () => {
                   {voices
                     .filter((v) => !v.isCustom)
                     .map((voice) => {
-                      const active = voice.id === selectedVoiceId;
+                      const active = voice.id === selectedVoice.id;
                       return (
                         <div
                           key={voice.id}
@@ -1316,26 +1331,42 @@ export const StudioPage: React.FC = () => {
                           </button>
                           <div className="flex items-center gap-1 shrink-0">
                             {active && <Check weight="bold" className="w-4 h-4" />}
-                            {voices.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteVoice(voice)}
-                                aria-label={`Hide ${voice.name}`}
-                                title="Hide preset"
-                                className={`p-1.5 rounded-full transition-colors ${
-                                  active
-                                    ? 'text-white/70 hover:text-white hover:bg-white/10'
-                                    : 'text-ink-muted hover:text-ink hover:bg-canvas-recessed'
-                                }`}
-                              >
-                                <Trash weight="bold" className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteVoice(voice)}
+                              aria-label={`Hide ${voice.name}`}
+                              title="Hide preset"
+                              className={`p-1.5 rounded-full transition-colors ${
+                                active
+                                  ? 'text-white/70 hover:text-white hover:bg-white/10'
+                                  : 'text-ink-muted hover:text-ink hover:bg-canvas-recessed'
+                              }`}
+                            >
+                              <Trash weight="bold" className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       );
                     })}
+                  {voices.filter((v) => !v.isCustom).length === 0 && (
+                    <p className="text-xs text-ink-secondary py-2">
+                      All built-in presets are hidden.
+                    </p>
+                  )}
                 </div>
+
+                {voices.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceMode('clone');
+                      setOpenSheet('none');
+                    }}
+                    className="w-full py-2.5 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
+                  >
+                    + Clone a voice
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-5">

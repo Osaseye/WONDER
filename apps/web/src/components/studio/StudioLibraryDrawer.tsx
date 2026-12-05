@@ -94,6 +94,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const [filter, setFilter] = useState<StudioFilter>('all');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
+  const [hasLoadedJobs, setHasLoadedJobs] = useState(false);
   const [expandedVideoJobId, setExpandedVideoJobId] = useState<string | null>(null);
 
   const fetchCreations = useCallback(async () => {
@@ -105,6 +106,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       // Keep existing list when offline or unauthenticated
     } finally {
       setLoadingJobs(false);
+      setHasLoadedJobs(true);
     }
   }, []);
 
@@ -116,7 +118,10 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       .then((res) => {
         if (active) setJobs(res.jobs ?? []);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setHasLoadedJobs(true);
+      });
     return () => {
       active = false;
     };
@@ -144,6 +149,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     Math.round((tokenBalance / Math.max(1, currentPlan.monthlyTokens)) * 100)
   );
   const filteredJobs = jobs.filter((j) => matchesFilter(j.type, filter));
+  const isCreationsLoading = !hasLoadedJobs || (loadingJobs && jobs.length === 0);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end font-display">
@@ -162,7 +168,10 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
           <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed">
             {(
               [
-                { id: 'creations', label: `Creations (${jobs.length})` },
+                {
+                  id: 'creations',
+                  label: hasLoadedJobs ? `Creations (${jobs.length})` : 'Creations (…)',
+                },
                 { id: 'voices', label: `Voices (${voices.length})` },
                 { id: 'renders', label: `Session (${renders.length})` },
               ] as const
@@ -235,11 +244,17 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </button>
               </div>
 
-              {loadingJobs && jobs.length === 0 ? (
-                <div className="py-12 text-center border-y border-line">
-                  <p className="text-xs font-mono text-ink-muted">
-                    Loading Cloudflare R2 creations...
-                  </p>
+              {isCreationsLoading ? (
+                <div className="divide-y divide-line border-y border-line animate-pulse" aria-busy="true">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="py-4 flex items-center justify-between gap-3">
+                      <div className="space-y-2 flex-1">
+                        <div className="h-3.5 w-32 rounded-full bg-line" />
+                        <div className="h-2.5 w-24 rounded-full bg-canvas-recessed" />
+                      </div>
+                      <div className="h-7 w-16 rounded-full bg-canvas-recessed" />
+                    </div>
+                  ))}
                 </div>
               ) : filteredJobs.length === 0 ? (
                 <div className="py-12 text-center space-y-2 border-y border-line">
