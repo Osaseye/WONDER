@@ -889,8 +889,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       ) : (
         /* EDITING MODE: Video pushed to top → Concave Stage in middle → Ample Bottom Controls */
         <>
-          {/* 1. Single-Line Top Bar */}
-          <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-line shrink-0">
+          {/* 1. Single-Line Top Bar (Scroll-safe on narrow mobile widths) */}
+          <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-line shrink-0 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1 shrink-0">
               {(['16:9', '9:16', '1:1'] as const).map((ratio) => (
                 <button

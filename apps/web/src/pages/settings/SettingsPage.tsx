@@ -365,14 +365,14 @@ export const SettingsPage: React.FC = () => {
       <PrismScatterLayer count={10} seed={229} />
 
       {/* Minimal Top Bar */}
-      <header className="relative z-20 h-16 shrink-0 max-w-5xl w-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-4 border-b border-line">
-        <div className="flex items-center gap-3">
+      <header className="relative z-20 h-14 sm:h-16 shrink-0 max-w-5xl w-full mx-auto px-4 sm:px-8 flex items-center justify-between gap-2 sm:gap-4 border-b border-line">
+        <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/studio"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong hover:border-ink bg-white text-xs font-semibold text-ink transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong hover:border-ink bg-white text-xs font-semibold text-ink whitespace-nowrap transition-colors"
           >
-            <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
-            <span>Back to Studio</span>
+            <ArrowLeft weight="bold" className="w-3.5 h-3.5 shrink-0" />
+            <span>Studio</span>
           </Link>
           <span className="hidden sm:inline-block h-4 w-[1px] bg-line" />
           <Link to="/" aria-label="WONDER Home" className="hidden sm:inline-flex items-center">
@@ -380,10 +380,11 @@ export const SettingsPage: React.FC = () => {
           </Link>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-canvas-recessed text-xs font-mono font-semibold text-ink tabular-nums">
-            <Coins weight="bold" className="w-3.5 h-3.5" />
-            <span>{tokenBalance.toLocaleString()} tokens</span>
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-canvas-recessed text-xs font-mono font-semibold text-ink tabular-nums whitespace-nowrap">
+            <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
+            <span>{tokenBalance.toLocaleString()}</span>
+            <span className="hidden sm:inline">tokens</span>
           </span>
           <button
             type="button"

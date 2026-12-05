@@ -188,8 +188,8 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   return (
     <StudioSlideDrawer open={open} onClose={onClose} ariaLabel="Studio library">
         {/* Top Bar */}
-        <div className="px-6 sm:px-8 h-20 shrink-0 border-b border-line flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed">
+        <div className="px-4 sm:px-8 h-16 sm:h-20 shrink-0 border-b border-line flex items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed min-w-0 overflow-x-auto no-scrollbar">
             {(
               [
                 {
@@ -204,7 +204,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                className={`relative px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
                   tab === item.id
                     ? 'bg-white text-ink shadow-xs'
                     : 'text-ink-secondary hover:text-ink'
@@ -229,7 +229,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
         </div>
 
         {/* Airy Scrollable Drawer Body (Hidden Scrollbar) */}
-        <div className="flex-1 overflow-y-auto no-scrollbar px-6 sm:px-8 py-6">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 sm:px-8 py-5 sm:py-6">
           <AnimatePresence mode="wait" initial={false}>
           {tab === 'creations' && (
             <motion.div
@@ -639,7 +639,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
         </div>
 
         {/* Bottom Plan & Account Footer */}
-        <div className="px-6 sm:px-8 py-6 border-t border-line space-y-4 bg-white">
+        <div className="px-4 sm:px-8 py-5 sm:py-6 border-t border-line space-y-4 bg-white">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-ink">

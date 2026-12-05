@@ -4,12 +4,14 @@ interface BrandLogoProps {
   className?: string;
   size?: 'sm' | 'md' | 'lg';
   variant?: 'prism' | 'mono';
+  hideWordmarkOnMobile?: boolean;
 }
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   className = '',
   size = 'md',
   variant = 'prism',
+  hideWordmarkOnMobile = false,
 }) => {
   const markSizes = {
     sm: 'w-6 h-5',
@@ -76,7 +78,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
       {/* Sharp geometric wordmark with signature stemless E */}
       <span
-        className={`${textSizes[size]} font-display inline-flex items-center font-bold tracking-[0.2em] text-ink uppercase leading-none`}
+        className={`${textSizes[size]} font-display ${
+          hideWordmarkOnMobile ? 'hidden sm:inline-flex' : 'inline-flex'
+        } items-center font-bold tracking-[0.2em] text-ink uppercase leading-none`}
       >
         <span>WOND</span>
         <svg

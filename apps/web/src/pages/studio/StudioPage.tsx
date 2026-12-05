@@ -812,14 +812,14 @@ export const StudioPage: React.FC = () => {
     <div className="relative h-[100dvh] w-full bg-white text-ink font-display flex flex-col overflow-hidden">
       <PrismScatterLayer count={12} seed={193} />
 
-      {/* Top Minimal Studio Bar (Zero Sidebars) */}
-      <header className="relative z-20 h-16 shrink-0 max-w-5xl w-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-4">
+      {/* Top Minimal Studio Bar (Zero Sidebars, Zero Cutoff down to 320px) */}
+      <header className="relative z-20 h-14 sm:h-16 shrink-0 max-w-5xl w-full mx-auto px-3.5 sm:px-6 md:px-8 flex items-center justify-between gap-2 sm:gap-4">
         <Link
           to="/"
           aria-label="WONDER Home"
-          className="inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-full py-1"
+          className="inline-flex items-center shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink rounded-full py-1"
         >
-          <BrandLogo size="sm" />
+          <BrandLogo size="sm" hideWordmarkOnMobile />
         </Link>
 
         {/* Desktop Centered Floating Engine Switcher */}
@@ -872,16 +872,16 @@ export const StudioPage: React.FC = () => {
         </nav>
 
         {/* Right Controls (Mobile Engine Pill + Library + Plan + Settings) */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
           {/* Mobile Engine Selector Pill */}
-          <div className="relative md:hidden">
+          <div className="relative md:hidden shrink-0">
             <button
               type="button"
               onClick={() => setMobileEngineOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong text-xs font-semibold text-ink bg-white"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong text-xs font-semibold text-ink bg-white whitespace-nowrap"
             >
               <span>{engineLabels[engine]}</span>
-              <CaretDown weight="bold" className="w-3 h-3 text-ink-muted" />
+              <CaretDown weight="bold" className="w-3 h-3 text-ink-muted shrink-0" />
             </button>
 
             <AnimatePresence>
@@ -924,7 +924,7 @@ export const StudioPage: React.FC = () => {
             type="button"
             onClick={() => setAssistantOpen((prev) => !prev)}
             aria-label="Ask WONDER anything"
-            className="sm:hidden inline-flex items-center justify-center w-8 h-8 rounded-full border border-line-strong text-ink bg-white"
+            className="sm:hidden inline-flex items-center justify-center w-8 h-8 rounded-full border border-line-strong text-ink bg-white shrink-0"
           >
             <Sparkle weight="fill" className="w-3.5 h-3.5" />
           </button>
@@ -936,17 +936,22 @@ export const StudioPage: React.FC = () => {
               setLibraryDefaultTab(savingVoices.length > 0 ? 'voices' : undefined);
               setLibraryOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors"
+            aria-label="Open Library"
+            className={`inline-flex items-center justify-center gap-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors shrink-0 ${
+              savingVoices.length > 0
+                ? 'px-2.5 sm:px-3.5 py-1.5'
+                : 'w-8 h-8 sm:w-auto sm:h-auto sm:px-3.5 sm:py-1.5'
+            }`}
           >
             {savingVoices.length > 0 ? (
               <>
                 <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink shrink-0" />
-                <span>Saving…</span>
+                <span className="text-[11px] sm:text-[13px]">Saving…</span>
               </>
             ) : (
               <>
-                <Stack weight="bold" className="w-3.5 h-3.5" />
-                <span className="hidden xs:inline sm:inline">Library</span>
+                <Stack weight="bold" className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Library</span>
               </>
             )}
           </button>
@@ -954,11 +959,11 @@ export const StudioPage: React.FC = () => {
           <button
             type="button"
             onClick={handleUpgrade}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors shrink-0"
           >
             <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
             <span className="font-mono tabular-nums">{tokenBalance.toLocaleString()}</span>
-            <span className="hidden sm:inline text-ink-secondary font-medium">tokens · + Top up</span>
+            <span className="hidden lg:inline text-ink-secondary font-medium">tokens · + Top up</span>
           </button>
 
           <Link

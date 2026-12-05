@@ -87,7 +87,7 @@ export const StudioModalSheet: React.FC<StudioModalSheetProps> = ({
             animate={panelAnimate}
             exit={panelExit}
             transition={{ duration: reduce ? 0.12 : 0.26, ease: STUDIO_EASE }}
-            className={`relative z-10 w-full ${maxWidthClass} bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 max-h-[90dvh] flex flex-col overflow-hidden`}
+            className={`relative z-10 w-full ${maxWidthClass} bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-4 sm:p-6 max-h-[90dvh] flex flex-col overflow-hidden`}
           >
             {/* Subtle mobile bottom-drawer grabber pill */}
             <div className="sm:hidden flex justify-center -mt-2 mb-3 shrink-0" aria-hidden="true">

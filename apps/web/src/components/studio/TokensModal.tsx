@@ -94,7 +94,7 @@ export const TokensModal: React.FC<TokensModalProps> = ({
         )}
 
         {/* Tabs */}
-        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed self-start shrink-0">
+        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed self-start max-w-full overflow-x-auto no-scrollbar shrink-0">
           {(
             [
               { id: 'topup', label: 'Top-Up Packs' },
@@ -106,7 +106,7 @@ export const TokensModal: React.FC<TokensModalProps> = ({
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
                 tab === item.id
                   ? 'bg-white text-ink shadow-xs'
                   : 'text-ink-secondary hover:text-ink'
