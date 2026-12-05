@@ -26,6 +26,12 @@ import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
 import { useTokenRealtime } from '@/hooks/useTokenRealtime';
 import { uploadFileToR2, wonderApi } from '@/services/api';
+import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
+import {
+  VOICE_CONTROL_PRESETS,
+  inferVoiceControlsFromPrompt,
+  type VoiceControlRecommendation,
+} from '@/lib/voiceControlAdvisor';
 import {
   TOKEN_COSTS,
   WONDER_PLANS,
@@ -107,9 +113,11 @@ export const StudioPage: React.FC = () => {
   );
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(voices[0]?.id ?? 'tunde-ng');
   const [speed, setSpeed] = useState(1.0);
-  const [stability, setStability] = useState(75);
-  const [expressiveness, setExpressiveness] = useState(65);
+  const [stability, setStability] = useState(88);
+  const [expressiveness, setExpressiveness] = useState(50);
   const [format, setFormat] = useState<'WAV 48kHz' | 'MP3 320k'>('WAV 48kHz');
+  const [controlPrompt, setControlPrompt] = useState('');
+  const [controlAdvice, setControlAdvice] = useState<string | null>(null);
 
   // TTS state
   const [script, setScript] = useState(SAMPLE_SCRIPTS[0].text);
@@ -123,9 +131,7 @@ export const StudioPage: React.FC = () => {
   const [cloneFile, setCloneFile] = useState<string | null>(null);
   const [cloneFileObj, setCloneFileObj] = useState<File | null>(null);
   const cloneInputRef = useRef<HTMLInputElement | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const recordedChunksRef = useRef<BlobPart[]>([]);
+  const wavRecorderRef = useRef<WavRecorderSession | null>(null);
 
   // Convert state
   const [convertFile, setConvertFile] = useState<string | null>(null);
@@ -401,48 +407,47 @@ export const StudioPage: React.FC = () => {
     toast.success('Built-in presets restored');
   };
 
-  const stopMicRecording = useCallback(() => {
+  const applyVoiceControlPreset = useCallback((rec: VoiceControlRecommendation) => {
+    setSpeed(rec.speed);
+    setStability(rec.stability);
+    setExpressiveness(rec.expressiveness);
+    setControlAdvice(rec.explanation);
+    toast.success(`Controls set · ${rec.label}`, {
+      description: `${rec.speed.toFixed(2)}x speed · ${rec.stability}% stability · ${rec.expressiveness}% expressiveness`,
+    });
+  }, []);
+
+  const stopMicRecording = useCallback(async (): Promise<File | null> => {
     setCloneRecording(false);
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
+    const session = wavRecorderRef.current;
+    wavRecorderRef.current = null;
+    if (!session) return null;
+    try {
+      const recordedFile = await session.stop();
+      setCloneFileObj(recordedFile);
+      setCloneFile(recordedFile.name);
+      setCloneReady(true);
+      return recordedFile;
+    } catch {
+      return null;
     }
-    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-    mediaStreamRef.current = null;
   }, []);
 
   const startMicRecording = async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (!navigator.mediaDevices?.getUserMedia) {
       toast('Microphone unavailable', {
         description: 'Upload a WAV or MP3 reference clip instead.',
       });
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      recordedChunksRef.current = [];
-      const recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = () => {
-        const mimeType = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(recordedChunksRef.current, { type: mimeType });
-        const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
-        const recordedFile = new File([blob], `voice-sample-${Date.now()}.${ext}`, {
-          type: mimeType,
-        });
-        setCloneFileObj(recordedFile);
-        setCloneFile(recordedFile.name);
-        setCloneReady(true);
-      };
-      mediaRecorderRef.current = recorder;
+      wavRecorderRef.current?.cancel();
+      const session = await startStudioWavRecording();
+      wavRecorderRef.current = session;
       setCloneFile(null);
       setCloneFileObj(null);
       setCloneReady(false);
       setCloneSeconds(0);
-      recorder.start();
       setCloneRecording(true);
     } catch {
       toast('Microphone permission denied', {
@@ -453,7 +458,7 @@ export const StudioPage: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      wavRecorderRef.current?.cancel();
     };
   }, []);
 
@@ -465,26 +470,30 @@ export const StudioPage: React.FC = () => {
       setCloneSeconds(elapsed);
       if (elapsed >= MAX_CLONE_RECORD_SECONDS) {
         window.clearInterval(id);
-        stopMicRecording();
+        void stopMicRecording();
       }
     }, 1000);
     return () => window.clearInterval(id);
   }, [cloneRecording, stopMicRecording]);
 
-  const pollAudioJobUrl = async (jobId: string, fallbackError: string): Promise<string | null> => {
-    for (let attempt = 0; attempt < 45; attempt++) {
+  const pollAudioJob = async (
+    jobId: string,
+    fallbackError: string
+  ): Promise<{ outputUrl: string | null; stepMessage: string | null }> => {
+    for (let attempt = 0; attempt < 90; attempt++) {
       await new Promise((r) => window.setTimeout(r, 1000));
       const polled = await wonderApi.getJob(jobId);
       const outputUrl = polled.job.outputUrl ?? polled.job.output_url ?? null;
+      const stepMessage = polled.job.stepMessage ?? polled.job.step_message ?? null;
       const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
       if (polled.job.status === 'completed') {
-        return outputUrl;
+        return { outputUrl, stepMessage };
       }
       if (polled.job.status === 'failed') {
         throw new Error(errorMsg || fallbackError);
       }
     }
-    throw new Error('GPU render timed out — check Creations in Library shortly.');
+    throw new Error('GPU render is still warming up — check Creations in Library shortly.');
   };
 
   const handleGenerateTts = async () => {
@@ -521,7 +530,10 @@ export const StudioPage: React.FC = () => {
         format,
       });
       jobDispatched = true;
-      const resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice synthesis failed');
+      const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
+        job.id,
+        'Voice synthesis failed'
+      );
       if (!resolvedAudioUrl) {
         throw new Error('No audio file URL returned by VoiceEngine.');
       }
@@ -567,9 +579,16 @@ export const StudioPage: React.FC = () => {
       });
       return;
     }
-    if (!cloneFileObj) {
+
+    // Automatically stop active microphone recording and flush lossless WAV when Save is pressed
+    let fileToSave = cloneFileObj;
+    if (cloneRecording) {
+      fileToSave = await stopMicRecording();
+    }
+
+    if (!fileToSave) {
       toast('Add a reference sample', {
-        description: 'Record a 10-second sample or upload an audio clip first.',
+        description: 'Record a voice sample or upload an audio clip first.',
       });
       return;
     }
@@ -583,7 +602,7 @@ export const StudioPage: React.FC = () => {
     let jobDispatched = false;
 
     try {
-      const asset = await uploadFileToR2(cloneFileObj, {
+      const asset = await uploadFileToR2(fileToSave, {
         kind: 'audio',
         originStudio: 'voice',
       });
@@ -594,13 +613,18 @@ export const StudioPage: React.FC = () => {
         consentConfirmed: true,
       });
       jobDispatched = true;
-      await pollAudioJobUrl(res.job.id, 'Voice cloning failed');
+      const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
+
+      const analysisLabel =
+        stepMessage && stepMessage.includes('Hz')
+          ? stepMessage.replace(/^Voice analyzed:\s*/i, '')
+          : 'Acoustic Clone Ready';
 
       const newVoice: StudioVoice = {
         id: res.voice?.id || `custom-${Date.now()}`,
         name,
         accent,
-        style: 'Consent-Verified Clone',
+        style: analysisLabel,
         isCustom: true,
       };
       setVoices((prev) => [newVoice, ...prev.filter((v) => v.id !== newVoice.id)]);
@@ -611,8 +635,8 @@ export const StudioPage: React.FC = () => {
       setCloneFileObj(null);
       setCloneSeconds(0);
       setVoiceMode('tts');
-      toast.success('Voice profile saved', {
-        description: `${name} normalized on GPU and active in Voice Studio.`,
+      toast.success('Voice analyzed & cloned on GPU', {
+        description: stepMessage || `${name} is now active in Voice Studio.`,
       });
     } catch (err) {
       if (!jobDispatched) {
@@ -659,7 +683,10 @@ export const StudioPage: React.FC = () => {
         format,
       });
       jobDispatched = true;
-      const resolvedAudioUrl = await pollAudioJobUrl(job.id, 'Voice conversion failed');
+      const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
+        job.id,
+        'Voice conversion failed'
+      );
       if (!resolvedAudioUrl) {
         throw new Error('No audio file URL returned by VoiceEngine.');
       }
@@ -1008,14 +1035,23 @@ export const StudioPage: React.FC = () => {
                   />
                 </div>
 
+                <div className="p-3.5 rounded-2xl border border-line bg-canvas-recessed/50 space-y-1">
+                  <div className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-muted">
+                    Suggested 15s Calibration Script (Read Aloud Naturally)
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-ink leading-relaxed">
+                    “Good morning from Lagos! Today I’m setting up my studio voice on WONDER — speaking clearly with my natural rhythm, warmth, and everyday expression from start to finish.”
+                  </p>
+                </div>
+
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
                       if (cloneRecording) {
-                        stopMicRecording();
+                        void stopMicRecording();
                       } else {
-                        startMicRecording();
+                        void startMicRecording();
                       }
                     }}
                     className={`flex-1 py-2.5 px-4 rounded-full text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 ${
@@ -1047,7 +1083,7 @@ export const StudioPage: React.FC = () => {
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) {
-                        if (cloneRecording) stopMicRecording();
+                        if (cloneRecording) void stopMicRecording();
                         setCloneReady(false);
                         setCloneFile(f.name);
                         setCloneFileObj(f);
@@ -1369,11 +1405,77 @@ export const StudioPage: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div className="space-y-5">
-                <div className="space-y-1.5">
+              <div className="space-y-4 max-h-[72vh] overflow-y-auto no-scrollbar">
+                {/* 1-Click Smart Recording Presets + WONDER AI Auto-Tuner */}
+                <div className="space-y-2 pb-3 border-b border-line">
+                  <span className="block font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
+                    What are you recording? (Auto-Tune)
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {VOICE_CONTROL_PRESETS.map((preset) => {
+                      const isCurrent =
+                        speed === preset.speed &&
+                        stability === preset.stability &&
+                        expressiveness === preset.expressiveness;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => applyVoiceControlPreset(preset)}
+                          className={`p-2.5 rounded-xl border text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-ink text-white border-ink'
+                              : 'bg-white text-ink border-line hover:border-ink'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold truncate">{preset.label}</div>
+                          <div
+                            className={`text-[10.5px] mt-0.5 truncate ${
+                              isCurrent ? 'text-white/75' : 'text-ink-muted'
+                            }`}
+                          >
+                            {preset.tagline}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!controlPrompt.trim()) return;
+                      applyVoiceControlPreset(inferVoiceControlsFromPrompt(controlPrompt));
+                      setControlPrompt('');
+                    }}
+                    className="flex items-center gap-1.5 pt-1"
+                  >
+                    <input
+                      type="text"
+                      value={controlPrompt}
+                      onChange={(e) => setControlPrompt(e.target.value)}
+                      placeholder="Or tell WONDER AI (e.g. 'fast TikTok ad', 'like me')"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-full border border-line-strong text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-ink"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors shrink-0"
+                    >
+                      Tune
+                    </button>
+                  </form>
+
+                  {controlAdvice && (
+                    <p className="text-[11px] text-ink-secondary leading-relaxed pt-0.5">
+                      <span className="font-semibold text-ink">WONDER AI:</span> {controlAdvice}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <label htmlFor="sheet-speed" className="font-medium text-ink">
-                      Speed
+                      Speed (Speaking Pace)
                     </label>
                     <span className="font-mono text-ink-secondary tabular-nums">
                       {speed.toFixed(2)}x
@@ -1384,17 +1486,20 @@ export const StudioPage: React.FC = () => {
                     type="range"
                     min={0.8}
                     max={1.25}
-                    step={0.05}
+                    step={0.02}
                     value={speed}
                     onChange={(e) => setSpeed(Number(e.target.value))}
                     className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
                   />
+                  <p className="text-[11px] text-ink-muted">
+                    1.00x keeps your natural rhythm; lower is calmer, higher is punchier.
+                  </p>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <label htmlFor="sheet-stability" className="font-medium text-ink">
-                      Stability
+                      Stability (Voice Likeness Lock)
                     </label>
                     <span className="font-mono text-ink-secondary tabular-nums">
                       {stability}%
@@ -1405,17 +1510,20 @@ export const StudioPage: React.FC = () => {
                     type="range"
                     min={10}
                     max={100}
-                    step={5}
+                    step={2}
                     value={stability}
                     onChange={(e) => setStability(Number(e.target.value))}
                     className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
                   />
+                  <p className="text-[11px] text-ink-muted">
+                    85–95% locks closest to your real voice &amp; accent; lower adds looser variation.
+                  </p>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <label htmlFor="sheet-expressiveness" className="font-medium text-ink">
-                      Expressiveness
+                      Expressiveness (Emotion)
                     </label>
                     <span className="font-mono text-ink-secondary tabular-nums">
                       {expressiveness}%
@@ -1426,11 +1534,14 @@ export const StudioPage: React.FC = () => {
                     type="range"
                     min={10}
                     max={100}
-                    step={5}
+                    step={2}
                     value={expressiveness}
                     onChange={(e) => setExpressiveness(Number(e.target.value))}
                     className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
                   />
+                  <p className="text-[11px] text-ink-muted">
+                    40–60% sounds natural &amp; grounded; 80%+ adds dramatic pitch energy for ads/skits.
+                  </p>
                 </div>
 
                 <div className="space-y-2 pt-3 border-t border-line">
@@ -1540,6 +1651,7 @@ export const StudioPage: React.FC = () => {
       <StudioAssistant
         promptOpen={assistantOpen}
         onPromptOpenChange={setAssistantOpen}
+        onApplyVoiceControls={applyVoiceControlPreset}
         onSelectVoiceTab={(mode) => {
           setEngine('voice');
           setVoiceMode(mode);

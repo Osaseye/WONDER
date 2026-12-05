@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Sparkle, X, ArrowUp, NavigationArrow } from '@phosphor-icons/react';
+import {
+  inferVoiceControlsFromPrompt,
+  type VoiceControlRecommendation,
+} from '@/lib/voiceControlAdvisor';
 
 export interface GuideTargetSpec {
   selector: string;
@@ -19,13 +23,14 @@ interface StudioAssistantProps {
   onSelectVoiceTab: (mode: 'tts' | 'clone' | 'convert') => void;
   onSelectVisual: () => void;
   onSelectCreate: () => void;
+  onApplyVoiceControls?: (rec: VoiceControlRecommendation) => void;
   promptOpen: boolean;
   onPromptOpenChange: (open: boolean) => void;
 }
 
 const QUICK_ASKS = [
-  { label: 'Upload video / audio', query: 'How do I upload audio or video from my computer?' },
-  { label: 'Split & merge audio', query: 'How do I split and merge audio on the curved ribbon?' },
+  { label: 'Tune voice controls', query: 'Help me set Speed, Stability, and Expressiveness for my voice' },
+  { label: 'Clone my exact voice', query: 'How do I clone my voice so it sounds just like me?' },
   { label: 'AI Mouth-Sync', query: 'How do I sync voiceover to mouth movement?' },
   { label: 'Swap face or body', query: 'How do I put a face image into a video?' },
 ] as const;
@@ -42,6 +47,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
   onSelectVoiceTab,
   onSelectVisual,
   onSelectCreate,
+  onApplyVoiceControls,
   promptOpen,
   onPromptOpenChange,
 }) => {
@@ -219,13 +225,36 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       };
     }
 
-    if (q.includes('speed') || q.includes('stability') || q.includes('control') || q.includes('format') || q.includes('wav') || q.includes('mp3')) {
+    if (
+      q.includes('speed') ||
+      q.includes('stability') ||
+      q.includes('stable') ||
+      q.includes('expressive') ||
+      q.includes('control') ||
+      q.includes('slider') ||
+      q.includes('tune') ||
+      q.includes('fast') ||
+      q.includes('slow') ||
+      q.includes('calm') ||
+      q.includes('hype') ||
+      q.includes('energetic') ||
+      q.includes('podcast') ||
+      q.includes('documentary') ||
+      q.includes('storytelling') ||
+      q.includes('skit') ||
+      q.includes('format') ||
+      q.includes('wav') ||
+      q.includes('mp3')
+    ) {
+      const rec = inferVoiceControlsFromPrompt(raw);
       return {
         selector: '[data-wonder-target="delivery-controls"]',
-        title: 'Delivery Controls',
-        instruction:
-          'Click Controls here to fine-tune Speed, Stability, Expressiveness, and WAV/MP3 output.',
-        prepare: () => onSelectVoiceTab('tts'),
+        title: `WONDER Tuned · ${rec.label}`,
+        instruction: `${rec.explanation} Click Controls here anytime to inspect or fine-tune.`,
+        prepare: () => {
+          onSelectVoiceTab('tts');
+          onApplyVoiceControls?.(rec);
+        },
       };
     }
 
@@ -316,43 +345,65 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     setThinking(true);
     let spec: GuideTargetSpec | null = null;
 
-    try {
-      const res = await fetch(`${WONDER_AI_URL.replace(/\/$/, '')}/ask`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmed }),
-      });
+    const lower = trimmed.toLowerCase();
+    const isVoiceTuningQuery =
+      lower.includes('speed') ||
+      lower.includes('stability') ||
+      lower.includes('stable') ||
+      lower.includes('expressive') ||
+      lower.includes('control') ||
+      lower.includes('slider') ||
+      lower.includes('tune') ||
+      lower.includes('fast') ||
+      lower.includes('slow') ||
+      lower.includes('calm') ||
+      lower.includes('hype') ||
+      lower.includes('energetic') ||
+      lower.includes('podcast') ||
+      lower.includes('documentary') ||
+      lower.includes('storytelling');
 
-      if (res.ok) {
-        const data = (await res.json()) as {
-          studio?: 'voice' | 'visual' | 'create' | null;
-          voiceTab?: 'tts' | 'clone' | 'convert' | null;
-          target?: string | null;
-          title?: string;
-          instruction?: string;
-        };
+    if (!isVoiceTuningQuery) {
+      try {
+        const res = await fetch(`${WONDER_AI_URL.replace(/\/$/, '')}/ask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: trimmed }),
+        });
 
-        const prepare = () => {
-          if (data.studio === 'visual') onSelectVisual();
-          else if (data.studio === 'create') onSelectCreate();
-          else if (data.studio === 'voice') {
-            onSelectVoiceTab(data.voiceTab ?? 'tts');
-          }
-        };
+        if (res.ok) {
+          const data = (await res.json()) as {
+            studio?: 'voice' | 'visual' | 'create' | null;
+            voiceTab?: 'tts' | 'clone' | 'convert' | null;
+            target?: string | null;
+            title?: string;
+            instruction?: string;
+          };
 
-        const fallbackLocal = resolveGuide(trimmed);
-        spec = {
-          selector: data.target
-            ? `[data-wonder-target="${data.target}"]`
-            : fallbackLocal.selector,
-          title: data.title || fallbackLocal.title,
-          instruction: data.instruction || fallbackLocal.instruction,
-          prepare: data.studio ? prepare : fallbackLocal.prepare,
-        };
+          const prepare = () => {
+            if (data.studio === 'visual') onSelectVisual();
+            else if (data.studio === 'create') onSelectCreate();
+            else if (data.studio === 'voice') {
+              onSelectVoiceTab(data.voiceTab ?? 'tts');
+            }
+          };
+
+          const fallbackLocal = resolveGuide(trimmed);
+          spec = {
+            selector: data.target
+              ? `[data-wonder-target="${data.target}"]`
+              : fallbackLocal.selector,
+            title: data.title || fallbackLocal.title,
+            instruction: data.instruction || fallbackLocal.instruction,
+            prepare: data.studio ? prepare : fallbackLocal.prepare,
+          };
+        }
+      } catch {
+        // Fall back cleanly to local deterministic guide when offline
+      } finally {
+        setThinking(false);
       }
-    } catch {
-      // Fall back cleanly to local deterministic guide when offline
-    } finally {
+    } else {
       setThinking(false);
     }
 
