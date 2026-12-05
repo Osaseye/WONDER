@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   SlidersHorizontal,
   Sparkle,
@@ -9,6 +9,7 @@ import {
   UserFocus,
   Person,
   Play,
+  ArrowLeft,
   ArrowRight,
   Plus,
   Info,
@@ -167,6 +168,63 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const sourceInputRef = useRef<HTMLInputElement | null>(null);
   const angleInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceUploadPromiseRef = useRef<Promise<string | null> | null>(null);
+  const drivingUploadPromiseRef = useRef<Promise<string | null> | null>(null);
+
+  // Backup HTTP polling alongside Supabase Realtime WebSocket so GPU renders never stall on dropped WS frames
+  useEffect(() => {
+    if (!activeJobId) return;
+    let cancelled = false;
+    const id = window.setInterval(async () => {
+      try {
+        const res = await wonderApi.getJob(activeJobId);
+        if (cancelled) return;
+        const job = res.job;
+        const prog = job.progressPercent ?? job.progress_percent;
+        const step = job.stepMessage ?? job.step_message;
+        const outUrl = job.outputUrl ?? job.output_url ?? null;
+        const errMsg = job.errorMessage ?? job.error_message;
+
+        if (typeof prog === 'number') setLocalProgress(prog);
+        if (step) setLocalStepMsg(step);
+
+        if (job.status === 'completed') {
+          window.clearInterval(id);
+          const fileName = `WONDER_${scope === 'body' ? 'FullBody' : 'Face'}_${resolution}.mp4`;
+          const finalUrl = outUrl ?? videoUrl;
+          setOutputFile(fileName);
+          setOutputVideoUrl(finalUrl);
+          setOutputPreviewOpen(true);
+          setRendering(false);
+          setActiveJobId(null);
+          onVisualRendered?.({
+            id: job.id,
+            title: fileName.replace(/\.mp4$/, ''),
+            scope,
+            durationSec: 14,
+            resolution,
+            createdAt: 'Just now',
+            thumbnailUrl: activeSourcePreview,
+            videoUrl: finalUrl,
+          });
+        } else if (job.status === 'failed') {
+          window.clearInterval(id);
+          setRendering(false);
+          setActiveJobId(null);
+          toast.error('Visual render failed (tokens refunded)', {
+            description: errMsg ?? 'Please retry with clear lighting.',
+          });
+        }
+      } catch {
+        // Keep waiting on transient poll errors
+      }
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [activeJobId, scope, resolution, videoUrl, activeSourcePreview, onVisualRendered]);
 
   const angleSlots = scope === 'body' ? BODY_ANGLE_SLOTS : FACE_ANGLE_SLOTS;
   const filledAngleCount = angleSlots.filter((s) => Boolean(angleUploads[s.id])).length;
@@ -187,17 +245,20 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     setHasCustomSource(true);
     setSourcePreview(URL.createObjectURL(file));
     setSourceName(file.name);
+    setSourceAssetId(null);
     setOutputFile(null);
     setOutputPreviewOpen(false);
 
-    uploadFileToR2(file, { kind: 'image', originStudio: 'visual' })
+    const p = uploadFileToR2(file, { kind: 'image', originStudio: 'visual' })
       .then((asset) => {
         setSourceAssetId(asset.id);
         toast.success('Primary source photo synced to R2');
+        return asset.id;
       })
       .catch(() => {
-        // Local preview still works offline/unauthenticated
+        return null;
       });
+    sourceUploadPromiseRef.current = p;
   };
 
   const handleAngleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -227,14 +288,18 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     if (!file) return;
     setVideoUrl(URL.createObjectURL(file));
     setVideoName(file.name);
+    setDrivingAssetId(null);
     setOutputFile(null);
+    setOutputPreviewOpen(false);
 
-    uploadFileToR2(file, { kind: 'video', originStudio: 'visual' })
+    const p = uploadFileToR2(file, { kind: 'video', originStudio: 'visual' })
       .then((asset) => {
         setDrivingAssetId(asset.id);
         toast.success('Driving video synced to R2');
+        return asset.id;
       })
-      .catch(() => {});
+      .catch(() => null);
+    drivingUploadPromiseRef.current = p;
   };
 
   const handleGenerateVideo = async () => {
@@ -251,7 +316,23 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     setControlsOpen(false);
     setRendering(true);
     setOutputFile(null);
-    setLocalProgress(15);
+    setOutputPreviewOpen(false);
+    setLocalProgress(10);
+    setLocalStepMsg('Preparing source photo & driving video...');
+
+    let resolvedSourceId = sourceAssetId;
+    let resolvedDrivingId = drivingAssetId;
+
+    if (!resolvedSourceId && sourceUploadPromiseRef.current) {
+      setLocalStepMsg('Finishing source photo upload to Cloudflare R2...');
+      resolvedSourceId = await sourceUploadPromiseRef.current;
+    }
+    if (!resolvedDrivingId && drivingUploadPromiseRef.current) {
+      setLocalStepMsg('Finishing driving video upload to Cloudflare R2...');
+      resolvedDrivingId = await drivingUploadPromiseRef.current;
+    }
+
+    setLocalProgress(18);
     setLocalStepMsg(
       scope === 'body'
         ? 'Queueing Full-Body MotionEngine on Modal T4 GPU...'
@@ -259,7 +340,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     );
 
     // If real R2 asset IDs exist, dispatch real Modal GPU job + subscribe via Supabase Realtime WebSockets
-    if (sourceAssetId && drivingAssetId) {
+    if (resolvedSourceId && resolvedDrivingId) {
       try {
         const extraIds = angleSlots
           .map((s) => angleUploads[s.id]?.assetId)
@@ -267,8 +348,8 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
         const { job } = await wonderApi.requestVisualGenerate({
           scope,
-          sourceAssetIds: [sourceAssetId, ...extraIds],
-          drivingVideoAssetId: drivingAssetId,
+          sourceAssetIds: [resolvedSourceId, ...extraIds],
+          drivingVideoAssetId: resolvedDrivingId,
           resolution,
         });
         setActiveJobId(job.id);
@@ -332,6 +413,137 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col justify-between font-display">
+      {/* Hidden File Inputs */}
+      <input
+        ref={sourceInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleSourceUpload}
+      />
+      <input
+        ref={angleInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleAngleUpload}
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={handleVideoUpload}
+      />
+
+      <AnimatePresence mode="wait" initial={false}>
+        {outputPreviewOpen && outputFile ? (
+          /* FULL IN-PAGE VIDEO PLAYBACK STAGE (Clears everything else on the same page + Back button) */
+          <motion.div
+            key="visual-playback-stage"
+            initial={reduce ? { opacity: 1 } : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? { opacity: 1 } : { opacity: 0, y: -8 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1 min-h-0 flex flex-col justify-between gap-4 py-1 overflow-y-auto no-scrollbar"
+          >
+            {/* Top Bar with Back Button */}
+            <div className="flex items-center justify-between gap-3 pb-3.5 border-b border-line shrink-0">
+              <button
+                type="button"
+                onClick={() => setOutputPreviewOpen(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-semibold text-ink transition-colors tactile-press shrink-0"
+              >
+                <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
+
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs sm:text-sm font-semibold text-ink truncate">
+                  {outputFile}
+                </span>
+                <span className="font-mono text-[10px] uppercase tracking-[0.1em] px-2.5 py-0.5 rounded-full bg-canvas-recessed border border-line text-ink shrink-0">
+                  {scope === 'body' ? 'Full Body' : 'Face Only'} · {resolution}
+                </span>
+              </div>
+            </div>
+
+            {/* Clean Centered In-Page Video Stage */}
+            <div className="my-auto w-full flex flex-col items-center justify-center py-2">
+              {outputVideoUrl ? (
+                <video
+                  controls
+                  autoPlay
+                  playsInline
+                  src={outputVideoUrl}
+                  className="w-full max-h-[62dvh] aspect-video rounded-2xl bg-black border border-line shadow-studio-lg object-contain"
+                />
+              ) : (
+                <div className="w-full max-w-2xl aspect-video rounded-2xl border border-line bg-canvas-recessed/50 flex flex-col items-center justify-center px-6 text-center space-y-2.5">
+                  <p className="text-sm sm:text-base font-semibold text-ink">
+                    Sample Preview Simulation Complete
+                  </p>
+                  <p className="text-xs sm:text-sm text-ink-secondary max-w-md leading-relaxed">
+                    You ran with the built-in placeholder cards. Upload your own{' '}
+                    <span className="font-semibold text-ink">
+                      Source {scope === 'body' ? 'Body' : 'Face'} Photo
+                    </span>{' '}
+                    and <span className="font-semibold text-ink">Driving Video</span> to render and watch a real MP4 from Modal T4 GPU right here.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Action Bar */}
+            <div className="pt-3.5 border-t border-line flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOutputPreviewOpen(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
+              >
+                <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
+                <span>Back to Visual Studio</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                {outputVideoUrl && (
+                  <a
+                    href={outputVideoUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    download={outputFile}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs sm:text-sm font-semibold transition-colors tactile-press"
+                  >
+                    <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+                    <span>Download MP4</span>
+                  </a>
+                )}
+
+                {onOpenInCreate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutputPreviewOpen(false);
+                      onOpenInCreate();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-semibold text-ink transition-colors"
+                  >
+                    <span>Edit in Create</span>
+                    <ArrowRight weight="bold" className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="visual-editor-stage"
+            initial={reduce ? { opacity: 1 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? { opacity: 1 } : { opacity: 0, y: -6 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1 min-h-0 flex flex-col justify-between"
+          >
       {/* Header Row with Face Only / Full Body Scope Switcher + Quiet Guide Trigger */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-line shrink-0">
         <div
@@ -399,29 +611,6 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           <span>Guide</span>
         </button>
       </div>
-
-      {/* Hidden File Inputs */}
-      <input
-        ref={sourceInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={handleSourceUpload}
-      />
-      <input
-        ref={angleInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={handleAngleUpload}
-      />
-      <input
-        ref={videoInputRef}
-        type="file"
-        accept="video/*"
-        className="hidden"
-        onChange={handleVideoUpload}
-      />
 
       {/* Spacious Two-Card Visual Stage (Scrollable on compact viewports so nothing ever clips) */}
       <div className="flex-1 min-h-0 flex flex-col py-3 sm:py-5 overflow-y-auto no-scrollbar">
@@ -728,6 +917,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           </span>
         </button>
       </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Extra Multi-Angle References Modal */}
       <StudioModalSheet
@@ -890,89 +1082,6 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               >
                 Got it
               </button>
-            </div>
-        </div>
-      </StudioModalSheet>
-
-      {/* Rendered Video Playback Modal (Watch right inside Visual Studio) */}
-      <StudioModalSheet
-        open={Boolean(outputPreviewOpen && outputFile)}
-        onClose={() => setOutputPreviewOpen(false)}
-        ariaLabel="Rendered video preview"
-        maxWidthClass="sm:max-w-2xl"
-      >
-        <div className="space-y-4 overflow-y-auto no-scrollbar">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <h3 className="text-base font-bold text-ink truncate">{outputFile}</h3>
-                <span className="font-mono text-[10px] uppercase tracking-[0.1em] px-2.5 py-0.5 rounded-full bg-canvas-recessed border border-line text-ink shrink-0">
-                  {scope === 'body' ? 'Full Body' : 'Face Only'} · {resolution}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOutputPreviewOpen(false)}
-                aria-label="Close preview"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed shrink-0"
-              >
-                <X weight="bold" className="w-4 h-4" />
-              </button>
-            </div>
-
-            {outputVideoUrl ? (
-              <video
-                controls
-                autoPlay
-                playsInline
-                src={outputVideoUrl}
-                className="w-full aspect-video rounded-2xl bg-black border border-line"
-              />
-            ) : (
-              <div className="w-full aspect-video rounded-2xl border border-line bg-canvas-recessed/50 flex flex-col items-center justify-center px-6 text-center space-y-2">
-                <p className="text-sm font-semibold text-ink">
-                  Sample Render Simulation Complete
-                </p>
-                <p className="text-xs text-ink-secondary max-w-sm">
-                  Upload your own Source {scope === 'body' ? 'Body' : 'Face'} photo and Driving Video to generate and watch a real MP4 from Modal GPU right here.
-                </p>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              {outputVideoUrl ? (
-                <a
-                  href={outputVideoUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  download={outputFile ?? undefined}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors"
-                >
-                  <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-                  <span>Download MP4</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setOutputPreviewOpen(false)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
-                >
-                  <span>Back to Visual Studio</span>
-                </button>
-              )}
-
-              {onOpenInCreate && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOutputPreviewOpen(false);
-                    onOpenInCreate();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink transition-colors"
-                >
-                  <span>Edit in Create</span>
-                  <ArrowRight weight="bold" className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
         </div>
       </StudioModalSheet>
