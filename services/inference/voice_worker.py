@@ -32,20 +32,23 @@ router_image = modal.Image.debian_slim(python_version="3.11").pip_install(
     "fastapi[standard]>=0.115.0"
 )
 
-# Dedicated TTS + Acoustic Cloning image (F5-TTS + Faster-Whisper + Librosa + Kokoro)
+# Dedicated TTS + Acoustic Cloning image (F5-TTS + Faster-Whisper + Edge-TTS + Librosa + Kokoro)
 tts_clone_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("espeak-ng", "ffmpeg", "libsndfile1")
     .pip_install(
         "f5-tts>=1.0.0",
         "faster-whisper>=1.1.0",
+        "edge-tts>=7.0.0",
         "kokoro>=0.9.4",
+        "spacy>=3.8.0",
         "librosa>=0.10.2",
         "soundfile>=0.12.1",
         "numpy>=1.26.0",
         "boto3>=1.35.0",
         "httpx>=0.27.0",
     )
+    .run_commands("python -m spacy download en_core_web_sm")
     .env({"HF_HOME": f"{WEIGHTS_DIR}/hf"})
 )
 
@@ -66,15 +69,35 @@ vc_image = (
     .env({"HF_HOME": f"{WEIGHTS_DIR}/hf"})
 )
 
-# Map WONDER starter voice IDs to Kokoro voice presets
+# Map WONDER 5 global default voices (+ legacy IDs) to authentic neural voices & Kokoro fallbacks
+EDGE_VOICE_PRESET_MAP: dict[str, str] = {
+    "tunde-ng": "en-NG-AbeoNeural",       # Nigerian · Male
+    "clara-us": "en-US-AvaNeural",        # American · Female
+    "oliver-uk": "en-GB-RyanNeural",      # British · Male
+    "zuri-za": "en-ZA-LeahNeural",        # South African · Female
+    "isla-au": "en-AU-NatashaNeural",     # Australian · Female
+    # Legacy preset compatibility
+    "amara-ng": "en-NG-EzinneNeural",
+    "kemi-pidgin": "en-NG-EzinneNeural",
+    "david-uk": "en-GB-RyanNeural",
+    "chidi-ng": "en-NG-AbeoNeural",
+    "zainab-ng": "en-NG-EzinneNeural",
+    "kofi-gh": "en-KE-chilembaNeural",
+    "sade-uk": "en-GB-SoniaNeural",
+}
+
 VOICE_PRESET_MAP: dict[str, str] = {
     "tunde-ng": "am_michael",
+    "clara-us": "af_heart",
+    "oliver-uk": "bm_george",
+    "zuri-za": "bf_emma",
+    "isla-au": "af_nicole",
+    # Legacy preset compatibility
     "amara-ng": "af_heart",
     "kemi-pidgin": "af_bella",
     "chidi-ng": "am_fenrir",
     "zainab-ng": "af_bella",
     "david-uk": "bm_george",
-    "clara-us": "af_nicole",
     "kofi-gh": "bm_george",
     "sade-uk": "bf_emma",
 }
@@ -258,7 +281,8 @@ class VoiceEngine:
     def load_models(self):
         from kokoro import KPipeline
 
-        self.pipeline = KPipeline(lang_code="a")
+        self.pipeline_a = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")
+        self.pipeline_b = KPipeline(lang_code="b", repo_id="hexgrad/Kokoro-82M")
         self._f5_tts = None
         self._whisper = None
 
@@ -274,23 +298,82 @@ class VoiceEngine:
 
     def _get_whisper(self):
         if self._whisper is None:
-            import torch
             from faster_whisper import WhisperModel
 
-            use_cuda = torch.cuda.is_available()
+            # Run CTranslate2 int8 on multi-core CPU to avoid CUDA 12/13 libcublas.so.12 dlopen conflicts
             self._whisper = WhisperModel(
-                "base",
-                device="cuda" if use_cuda else "cpu",
-                compute_type="float16" if use_cuda else "int8",
+                "base.en",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
             )
             weights_vol.commit()
         return self._whisper
 
-    def _run_kokoro(self, script: str, voice_id: str, speed: float):
+    def _run_preset_tts(
+        self,
+        script: str,
+        voice_id: str,
+        speed: float,
+        expressiveness: float = 50.0,
+    ):
+        import asyncio
         import numpy as np
+        import soundfile as sf
+
+        edge_voice = EDGE_VOICE_PRESET_MAP.get(voice_id)
+        if edge_voice:
+            try:
+                import edge_tts
+
+                rate_pct = int(round((speed - 1.0) * 100))
+                rate_str = f"{rate_pct:+d}%"
+                pitch_hz = int(round((expressiveness - 50.0) * 0.08))
+                pitch_str = f"{pitch_hz:+d}Hz"
+
+                with tempfile.TemporaryDirectory() as etmp:
+                    etmp_path = Path(etmp)
+                    mp3_path = etmp_path / "edge_out.mp3"
+                    wav_path = etmp_path / "edge_out.wav"
+
+                    async def _save_edge():
+                        comm = edge_tts.Communicate(
+                            text=script,
+                            voice=edge_voice,
+                            rate=rate_str,
+                            pitch=pitch_str,
+                        )
+                        await comm.save(str(mp3_path))
+
+                    asyncio.run(_save_edge())
+                    if mp3_path.exists() and mp3_path.stat().st_size > 256:
+                        subprocess.run(
+                            [
+                                "ffmpeg",
+                                "-y",
+                                "-i",
+                                str(mp3_path),
+                                "-ac",
+                                "1",
+                                "-ar",
+                                "24000",
+                                "-c:a",
+                                "pcm_s16le",
+                                str(wav_path),
+                            ],
+                            check=True,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        samples, sr = sf.read(str(wav_path), dtype="float32")
+                        if samples.size > 240:
+                            return samples, int(sr), edge_voice
+            except Exception as exc:
+                print(f"[WONDER VoiceEngine] Edge-TTS fallback to Kokoro ({voice_id}): {exc}")
 
         kokoro_voice = VOICE_PRESET_MAP.get(voice_id, "af_heart")
-        chunks = [audio for _, _, audio in self.pipeline(script, voice=kokoro_voice, speed=speed)]
+        pipe = self.pipeline_b if kokoro_voice.startswith("b") else self.pipeline_a
+        chunks = [audio for _, _, audio in pipe(script, voice=kokoro_voice, speed=speed)]
         if not chunks:
             raise RuntimeError("No audio frames were generated for the provided script.")
         return np.concatenate(chunks), 24000, kokoro_voice
@@ -407,7 +490,9 @@ class VoiceEngine:
         whisper = self._get_whisper()
         segments, _ = whisper.transcribe(str(f5_wav_path), beam_size=5, language="en")
         ref_text = " ".join(seg.text.strip() for seg in segments).strip()
-        if ref_text and ref_text[-1] not in ".!?":
+        if not ref_text:
+            ref_text = "Good morning from Lagos, welcome to my studio voice on WONDER."
+        elif ref_text[-1] not in ".!?":
             ref_text += "."
 
         meta = {
@@ -469,8 +554,8 @@ class VoiceEngine:
         except Exception:
             pass
 
-        samples, sr, _ = self._run_kokoro(
-            "Good morning from Lagos. Welcome to WONDER studio voice conversion reference.",
+        samples, sr, _ = self._run_preset_tts(
+            "Good morning from WONDER studio. Clear, natural reference speech for voice conversion.",
             voice_id,
             1.0,
         )
@@ -593,17 +678,21 @@ class VoiceEngine:
                     wav_out, sample_rate, _ = f5.infer(**infer_kwargs)
                     samples = wav_out
             else:
-                kokoro_voice = VOICE_PRESET_MAP.get(voice_id, "af_heart")
+                preset_label = EDGE_VOICE_PRESET_MAP.get(
+                    voice_id, VOICE_PRESET_MAP.get(voice_id, "af_heart")
+                )
                 _notify_webhook(
                     webhook_url,
                     webhook_secret,
                     {
                         "status": "processing",
                         "progressPercent": 35,
-                        "stepMessage": f"Synthesizing speech with Kokoro ({kokoro_voice})",
+                        "stepMessage": f"Synthesizing studio voice ({preset_label})",
                     },
                 )
-                samples, sample_rate, _ = self._run_kokoro(script, voice_id, speed)
+                samples, sample_rate, _ = self._run_preset_tts(
+                    script, voice_id, speed, expressiveness
+                )
 
             final_bytes, ext = _encode_audio_bytes(samples, int(sample_rate), fmt)
             output_url = _upload_audio_to_r2(final_bytes, user_id, job_id, ext)
@@ -786,19 +875,19 @@ def fastapi_app():
     @web_app.post("/voice_tts")
     async def handle_tts(request: Request):
         body = await request.json()
-        call = VoiceEngine().synthesize_tts.spawn(body)
+        call = await VoiceEngine().synthesize_tts.spawn.aio(body)
         return {"accepted": True, "runId": call.object_id}
 
     @web_app.post("/voice_clone")
     async def handle_clone(request: Request):
         body = await request.json()
-        call = VoiceEngine().register_voice_clone.spawn(body)
+        call = await VoiceEngine().register_voice_clone.spawn.aio(body)
         return {"accepted": True, "runId": call.object_id}
 
     @web_app.post("/voice_convert")
     async def handle_convert(request: Request):
         body = await request.json()
-        call = run_seed_vc.spawn(body)
+        call = await run_seed_vc.spawn.aio(body)
         return {"accepted": True, "runId": call.object_id}
 
     return web_app

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { X, Coins, Check, ArrowUpRight, WarningCircle } from '@phosphor-icons/react';
+import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import {
   WONDER_PLANS,
   WONDER_TOPUP_PACKS,
@@ -28,10 +30,9 @@ export const TokensModal: React.FC<TokensModalProps> = ({
   onBuyPack,
   onUpgradePlan,
 }) => {
+  const reduce = useReducedMotion();
   const [tab, setTab] = useState<'topup' | 'plans' | 'history'>('topup');
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  if (!open) return null;
 
   const handlePackClick = async (packId: string) => {
     setBusyId(packId);
@@ -52,15 +53,13 @@ export const TokensModal: React.FC<TokensModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 font-display">
-      <button
-        type="button"
-        aria-label="Close tokens dialog"
-        onClick={onClose}
-        className="absolute inset-0 bg-black/25 backdrop-blur-[2px]"
-      />
-
-      <div className="relative z-10 w-full sm:max-w-lg bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-5 max-h-[90dvh] flex flex-col overflow-hidden">
+    <StudioModalSheet
+      open={open}
+      onClose={onClose}
+      ariaLabel="Tokens and plans"
+      maxWidthClass="sm:max-w-lg"
+    >
+      <div className="space-y-5 flex-1 min-h-0 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 shrink-0">
           <div>
@@ -119,9 +118,17 @@ export const TokensModal: React.FC<TokensModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2.5 pr-0.5">
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-0.5">
+          <AnimatePresence mode="wait" initial={false}>
           {tab === 'topup' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <motion.div
+              key="topup"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+            >
               {WONDER_TOPUP_PACKS.map((pack) => (
                 <div
                   key={pack.id}
@@ -154,11 +161,18 @@ export const TokensModal: React.FC<TokensModalProps> = ({
                   </button>
                 </div>
               ))}
-            </div>
+            </motion.div>
           )}
 
           {tab === 'plans' && (
-            <div className="space-y-2.5">
+            <motion.div
+              key="plans"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-2.5"
+            >
               {WONDER_PLANS.map((plan) => {
                 const isCurrent = plan.id === tier;
                 return (
@@ -209,11 +223,18 @@ export const TokensModal: React.FC<TokensModalProps> = ({
                   </div>
                 );
               })}
-            </div>
+            </motion.div>
           )}
 
           {tab === 'history' && (
-            <div className="space-y-2">
+            <motion.div
+              key="history"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-2"
+            >
               {transactions.length === 0 ? (
                 <div className="py-8 text-center text-xs text-ink-secondary">
                   No token activity yet. Uploads and timeline edits are always free (0 tokens).
@@ -242,8 +263,9 @@ export const TokensModal: React.FC<TokensModalProps> = ({
                   </div>
                 ))
               )}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
 
         <div className="pt-2 border-t border-line flex items-center justify-between text-[11px] font-mono text-ink-muted shrink-0">
@@ -251,6 +273,6 @@ export const TokensModal: React.FC<TokensModalProps> = ({
           <span>Paystack NGN ready</span>
         </div>
       </div>
-    </div>
+    </StudioModalSheet>
   );
 };

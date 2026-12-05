@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Play,
   Pause,
@@ -23,7 +24,9 @@ import {
   ArrowsLeftRight,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import type { StudioRender, VisualRender } from '@/data/studioVoices';
+import { loadStudioPreferences } from '@/lib/studioSettings';
 import { uploadFileToR2 } from '@/services/api';
 import { TOKEN_COSTS, getExportTokenCost } from '@/data/billingConfig';
 import stageVideoImg from '@/assets/stage-video.jpg';
@@ -173,11 +176,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   visualRenders,
   onSpendTokens,
 }) => {
+  const reduce = useReducedMotion();
   const [aspect, setAspect] = useState<AspectMode>('16:9');
-  const [resolution, setResolution] = useState<'1080p' | '4K'>('1080p');
+  const [resolution, setResolution] = useState<'1080p' | '4K'>(
+    () => loadStudioPreferences().defaultVideoResolution
+  );
   const [activeTrack, setActiveTrack] = useState<ActiveTrack>('video');
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  const [viewportH, setViewportH] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 820
   );
 
   // Starts empty so user can upload/pick videos & audios cleanly, or load a sample in 1 click
@@ -225,7 +234,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     audioSlices2.length === 0;
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth < 640);
+    const onResize = () => {
+      setIsMobile(window.innerWidth < 640);
+      setViewportH(window.innerHeight);
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -662,41 +674,58 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     }, 800);
   };
 
-  // Equal, generous mobile proportions (eliminates top/bottom whitespace) while keeping desktop identical
-  const editingMonitorClass =
-    aspect === '9:16'
-      ? 'h-[230px] sm:h-[210px] aspect-[9/16]'
+  // Viewport-adaptive monitor & stage proportions so nothing cuts off on compact laptops (e.g. 125%-150% DPI scaling)
+  const isCompactH = !isMobile && viewportH < 770;
+  const isUltraCompactH = !isMobile && viewportH < 675;
+
+  const editingMonitorClass = isUltraCompactH
+    ? aspect === '9:16'
+      ? 'h-[138px] aspect-[9/16]'
       : aspect === '1:1'
-        ? 'h-[215px] sm:h-[205px] aspect-square'
-        : 'w-full max-w-[380px] sm:w-auto sm:h-[195px] sm:max-w-full aspect-[16/9]';
+        ? 'h-[134px] aspect-square'
+        : 'h-[132px] aspect-[16/9]'
+    : isCompactH
+      ? aspect === '9:16'
+        ? 'h-[168px] aspect-[9/16]'
+        : aspect === '1:1'
+          ? 'h-[162px] aspect-square'
+          : 'h-[156px] aspect-[16/9]'
+      : aspect === '9:16'
+        ? 'h-[210px] sm:h-[206px] aspect-[9/16]'
+        : aspect === '1:1'
+          ? 'h-[200px] sm:h-[200px] aspect-square'
+          : 'w-full max-w-[380px] sm:w-auto sm:h-[192px] sm:max-w-full aspect-[16/9]';
 
   // Full-stage cinematic preview when hitting Play (clears all editing chrome!)
   const playbackMonitorClass =
     aspect === '9:16'
-      ? 'h-full max-h-[68vh] aspect-[9/16]'
+      ? 'h-full max-h-[62dvh] aspect-[9/16]'
       : aspect === '1:1'
-        ? 'h-full max-h-[62vh] aspect-square'
-        : 'w-full max-w-3xl max-h-[64vh] aspect-[16/9]';
+        ? 'h-full max-h-[58dvh] aspect-square'
+        : 'w-full max-w-3xl max-h-[58dvh] aspect-[16/9]';
 
   const hasV2 = overlayFrames.length > 0;
   const hasA2 = audioSlices2.length > 0;
   const extraLanes = (hasV2 ? 1 : 0) + (hasA2 ? 1 : 0);
-  const stageHeightPx = isMobile
-    ? extraLanes === 0
-      ? 296
-      : extraLanes === 1
-        ? 316
-        : 336
-    : extraLanes === 0
-      ? 236
-      : extraLanes === 1
-        ? 274
-        : 306;
+  const compactScale = isUltraCompactH ? 0.76 : isCompactH ? 0.86 : 1;
 
-  const v1Height = hasV2 ? (isMobile ? 82 : 70) : isMobile ? 142 : 108;
-  const v2Height = isMobile ? 70 : 60;
-  const a1Height = hasA2 ? (isMobile ? 58 : 52) : isMobile ? 92 : 68;
-  const a2Height = isMobile ? 54 : 48;
+  const baseStageHeightPx = isMobile
+    ? extraLanes === 0
+      ? 268
+      : extraLanes === 1
+        ? 292
+        : 316
+    : extraLanes === 0
+      ? 228
+      : extraLanes === 1
+        ? 262
+        : 292;
+  const stageHeightPx = Math.round(baseStageHeightPx * compactScale);
+
+  const v1Height = Math.round((hasV2 ? (isMobile ? 76 : 68) : isMobile ? 128 : 102) * compactScale);
+  const v2Height = Math.round((isMobile ? 64 : 58) * compactScale);
+  const a1Height = Math.round((hasA2 ? (isMobile ? 52 : 50) : isMobile ? 84 : 64) * compactScale);
+  const a2Height = Math.round((isMobile ? 48 : 46) * compactScale);
 
   const v1Top = hasV2 ? '20%' : hasA2 ? '25%' : '32%';
   const v2Top = hasA2 ? '45%' : '54%';
@@ -713,7 +742,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
   return (
     <div
-      className="flex-1 min-h-0 flex flex-col overflow-hidden gap-2"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar gap-2 pb-1"
       onClick={() => {
         if (contextMenu) setContextMenu(null);
       }}
@@ -735,8 +764,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
       {/* EMPTY STATE: Clean Upload & Pick Canvas before editing starts */}
       {isEmpty ? (
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center px-4 py-6">
-          <div className="max-w-md w-full space-y-6">
+        <motion.div
+          key="create-empty"
+          initial={reduce ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="flex-1 flex flex-col items-center text-center px-4 py-4"
+        >
+          <div className="my-auto max-w-md w-full space-y-6">
             <div className="space-y-2">
               <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
                 Create Studio
@@ -797,10 +832,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
       ) : playing ? (
         /* FULL-STAGE CLEAN PLAYBACK MODE (Clears all editing chrome while playing!) */
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-5 py-2">
+        <motion.div
+          key="create-playing"
+          initial={reduce ? false : { opacity: 0, scale: 0.985 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 py-2"
+        >
           <div
             className={`relative rounded-2xl overflow-hidden bg-canvas-recessed border border-line shadow-studio-lg transition-all duration-300 ${playbackMonitorClass}`}
           >
@@ -844,7 +885,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               </span>
             )}
           </div>
-        </div>
+        </motion.div>
       ) : (
         /* EDITING MODE: Video pushed to top → Concave Stage in middle → Ample Bottom Controls */
         <>
@@ -1050,10 +1091,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           )}
 
           {/* 4. MIDDLE CONCAVE 3D CYLINDRICAL VIDEO & AUDIO STAGE */}
-          <div className="flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-[172px] flex items-center justify-center overflow-hidden">
             <div
               style={{ height: `${stageHeightPx}px` }}
-              className="relative w-full max-h-full overflow-hidden"
+              className="relative w-full overflow-hidden"
             >
               <div
                 onPointerDown={(e) => {
@@ -1370,9 +1411,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* 5. AMPLE, ZERO-CUTOFF BOTTOM CONTROLS (Clean 2-Row Grid on Mobile, Single Row on Desktop) */}
-          <div className="pt-2 border-t border-line shrink-0">
-            <div className="grid grid-cols-4 sm:flex sm:items-center sm:justify-center gap-1.5 sm:gap-2.5">
+          {/* 5. AMPLE, ZERO-CUTOFF BOTTOM CONTROLS (Clean 2-Row Grid on Mobile, Wrapped Row on Desktop) */}
+          <div className="pt-1.5 sm:pt-2 border-t border-line shrink-0">
+            <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 data-wonder-target="create-split-btn"
@@ -1499,9 +1540,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       )}
 
       {/* CLICK / RIGHT-CLICK CAPCUT ACTION MENU */}
+      <AnimatePresence>
       {contextMenu && menuTargetItem && (
-        <div
-          onClick={(e) => e.stopPropagation()}
+        <motion.div
+          key={`${contextMenu.track}-${contextMenu.index}`}
+          initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: 6 }}
+          animate={reduce ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
+          exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 4 }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => e.stopPropagation()}
           style={{ left: contextMenu.x, top: contextMenu.y }}
           className="fixed z-50 w-[216px] rounded-2xl bg-white/98 backdrop-blur-xl border border-black/[0.1] shadow-studio-lg p-1.5 font-display"
         >
@@ -1604,20 +1651,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             <Trash weight="bold" className="w-3.5 h-3.5 text-ink-secondary" />
             <span>Delete This Slice</span>
           </button>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Add / Stack Video & Audio Modal */}
-      {mediaOpen && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close media picker"
-            onClick={() => setMediaOpen(false)}
-            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-md bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-4">
+      <StudioModalSheet
+        open={mediaOpen}
+        onClose={() => setMediaOpen(false)}
+        ariaLabel={mediaTab === 'visual' ? 'Add or stack video' : 'Add or stack audio'}
+        maxWidthClass="sm:max-w-md"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-4 flex-1 min-h-0 flex flex-col overflow-hidden">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-ink">
                 {mediaTab === 'visual' ? 'Add or Stack Video' : 'Add or Stack Audio'}
@@ -1632,7 +1678,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               </button>
             </div>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed">
+            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed self-start">
               {(
                 [
                   { id: 'visual', label: `Videos (${visualRenders.length})` },
@@ -1661,7 +1707,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   ? uploadVideoRef.current?.click()
                   : uploadAudioRef.current?.click()
               }
-              className="w-full p-3.5 rounded-2xl border border-dashed border-line-strong hover:border-ink bg-canvas-recessed/50 flex items-center justify-center gap-2.5 text-xs font-semibold text-ink transition-colors"
+              className="w-full p-3.5 rounded-2xl border border-dashed border-line-strong hover:border-ink bg-canvas-recessed/50 flex items-center justify-center gap-2.5 text-xs font-semibold text-ink transition-colors shrink-0"
             >
               <UploadSimple weight="bold" className="w-4 h-4" />
               <span>
@@ -1755,9 +1801,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   </div>
                 ))}
             </div>
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
     </div>
   );
 };

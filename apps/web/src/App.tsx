@@ -8,6 +8,7 @@ import { VerifyOtpPage } from '@/pages/auth/VerifyOtpPage';
 import { ResetPasswordPage } from '@/pages/auth/ResetPasswordPage';
 import { OnboardingPage } from '@/pages/onboarding/OnboardingPage';
 import { StudioPage } from '@/pages/studio/StudioPage';
+import { SettingsPage } from '@/pages/settings/SettingsPage';
 
 export default function App() {
   return (
@@ -24,6 +25,7 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/studio" element={<StudioPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
       </Routes>
     </Router>
   );

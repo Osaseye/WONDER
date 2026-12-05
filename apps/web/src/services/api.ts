@@ -155,6 +155,17 @@ export const wonderApi = {
       { method: 'PUT', body: JSON.stringify(payload) }
     ),
 
+  updateProfile: (payload: {
+    displayName?: string;
+    role?: string;
+    languages?: string[];
+    goals?: string[];
+  }) =>
+    apiRequest<{ saved: boolean; profile: Record<string, unknown> }>(
+      '/api/v1/auth/profile',
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+
   listAssets: (params?: { kind?: string; originStudio?: string }) => {
     const qs = new URLSearchParams();
     if (params?.kind) qs.set('kind', params.kind);

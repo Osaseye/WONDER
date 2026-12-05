@@ -123,11 +123,38 @@ export async function jobRoutes(app: FastifyInstance) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
-      .select('user_id, token_cost, type')
+      .select('user_id, token_cost, type, input_payload')
       .single();
 
     if (error) {
       return reply.status(500).send({ error: 'Failed to update job', details: error.message });
+    }
+
+    // Persist acoustic pitch/clarity summary onto the cloned voice profile on completion,
+    // or remove newly created orphaned voice rows if cloning failed before completion.
+    if (jobRow && jobRow.type === 'voice_clone') {
+      const payloadObj = (jobRow.input_payload ?? {}) as Record<string, unknown>;
+      const voiceProfileId =
+        typeof payloadObj.voiceProfileId === 'string' ? payloadObj.voiceProfileId : null;
+
+      if (voiceProfileId && UUID_REGEX.test(voiceProfileId)) {
+        if (parsed.data.status === 'completed') {
+          const styleSummary = parsed.data.stepMessage
+            ? parsed.data.stepMessage.replace(/^Voice analyzed:\s*/i, '').slice(0, 80)
+            : 'Consent-Verified Clone';
+          await supabase
+            .from('voices')
+            .update({ style: styleSummary })
+            .eq('id', voiceProfileId)
+            .eq('user_id', jobRow.user_id);
+        } else if (parsed.data.status === 'failed' && payloadObj.isUpdate === false) {
+          await supabase
+            .from('voices')
+            .delete()
+            .eq('id', voiceProfileId)
+            .eq('user_id', jobRow.user_id);
+        }
+      }
     }
 
     // Automatically refund exact tokens if Modal worker reported job failure

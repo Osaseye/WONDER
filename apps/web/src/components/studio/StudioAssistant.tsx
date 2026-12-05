@@ -281,6 +281,20 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       };
     }
 
+    if (
+      q.includes('setting') ||
+      q.includes('account') ||
+      q.includes('password') ||
+      q.includes('profile')
+    ) {
+      return {
+        selector: '[data-wonder-target="settings-btn"]',
+        title: 'Workspace Settings',
+        instruction:
+          'Open Settings here to edit your profile, default audio/video formats, cloned voices, plan, or password.',
+      };
+    }
+
     if (q.includes('library') || q.includes('history') || q.includes('render') || q.includes('naira') || q.includes('price') || q.includes('upgrade')) {
       return {
         selector: '[data-wonder-target="library-btn"]',

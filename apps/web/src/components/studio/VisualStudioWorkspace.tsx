@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   SlidersHorizontal,
   Sparkle,
@@ -14,6 +15,8 @@ import {
   Broadcast,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { StudioModalSheet } from '@/components/common/StudioOverlay';
+import { loadStudioPreferences } from '@/lib/studioSettings';
 import {
   submitVisualJob,
   type VisualTransferScope,
@@ -56,6 +59,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   onOpenInCreate,
   onSpendTokens,
 }) => {
+  const reduce = useReducedMotion();
   const [scope, setScope] = useState<VisualTransferScope>('face');
 
   // Primary source image & uploaded R2 asset IDs
@@ -99,7 +103,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const [transferStrength, setTransferStrength] = useState(85);
   const [lipSyncLock, setLipSyncLock] = useState(true);
   const [temporalConsistency, setTemporalConsistency] = useState(true);
-  const [resolution, setResolution] = useState<'1080p' | '4K'>('1080p');
+  const [resolution, setResolution] = useState<'1080p' | '4K'>(
+    () => loadStudioPreferences().defaultVideoResolution
+  );
 
   // Render & Real-Time WebSocket GPU Progress
   const [rendering, setRendering] = useState(false);
@@ -341,14 +347,21 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               setScope('face');
               setOutputFile(null);
             }}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               scope === 'face'
-                ? 'bg-ink text-white'
+                ? 'text-white'
                 : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
             }`}
           >
-            <UserFocus weight="bold" className="w-3.5 h-3.5" />
-            <span>Face Only</span>
+            {scope === 'face' && (
+              <motion.span
+                layoutId="visual-scope-pill"
+                transition={{ duration: reduce ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute inset-0 rounded-full bg-ink"
+              />
+            )}
+            <UserFocus weight="bold" className="relative z-10 w-3.5 h-3.5" />
+            <span className="relative z-10">Face Only</span>
           </button>
 
           <button
@@ -359,14 +372,21 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               setScope('body');
               setOutputFile(null);
             }}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               scope === 'body'
-                ? 'bg-ink text-white'
+                ? 'text-white'
                 : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
             }`}
           >
-            <Person weight="bold" className="w-3.5 h-3.5" />
-            <span>Full Body</span>
+            {scope === 'body' && (
+              <motion.span
+                layoutId="visual-scope-pill"
+                transition={{ duration: reduce ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute inset-0 rounded-full bg-ink"
+              />
+            )}
+            <Person weight="bold" className="relative z-10 w-3.5 h-3.5" />
+            <span className="relative z-10">Full Body</span>
           </button>
         </div>
 
@@ -403,8 +423,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         onChange={handleVideoUpload}
       />
 
-      {/* Spacious Two-Card Visual Stage */}
-      <div className="flex-1 min-h-0 flex flex-col justify-start md:justify-center py-4 sm:py-6 overflow-y-auto no-scrollbar md:overflow-visible">
+      {/* Spacious Two-Card Visual Stage (Scrollable on compact viewports so nothing ever clips) */}
+      <div className="flex-1 min-h-0 flex flex-col py-3 sm:py-5 overflow-y-auto no-scrollbar">
+        <div className="my-auto w-full">
         <div className="grid grid-cols-1 md:grid-cols-11 gap-5 sm:gap-7 items-start">
           {/* Card 01 · Source Face / Body */}
           <div className="md:col-span-5 space-y-2.5">
@@ -675,6 +696,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Minimal Bottom Action Bar */}
@@ -708,16 +730,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       </div>
 
       {/* Extra Multi-Angle References Modal */}
-      {anglesOpen && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close extra angles"
-            onClick={() => setAnglesOpen(false)}
-            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-md bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-4">
+      <StudioModalSheet
+        open={anglesOpen}
+        onClose={() => setAnglesOpen(false)}
+        ariaLabel="Extra reference angles"
+        maxWidthClass="sm:max-w-md"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-4 overflow-y-auto no-scrollbar">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-ink">
@@ -789,21 +809,18 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             >
               Done
             </button>
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
 
       {/* Capture Criteria Guide Modal */}
-      {guideOpen && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close capture guide"
-            onClick={() => setGuideOpen(false)}
-            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-md bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-4">
+      <StudioModalSheet
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        ariaLabel="Capture criteria guide"
+        maxWidthClass="sm:max-w-md"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-4 overflow-y-auto no-scrollbar">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-ink">
                 {scope === 'body'
@@ -874,21 +891,17 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 Got it
               </button>
             </div>
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
 
       {/* Rendered Video Playback Modal (Watch right inside Visual Studio) */}
-      {outputPreviewOpen && outputFile && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close video preview"
-            onClick={() => setOutputPreviewOpen(false)}
-            className="absolute inset-0 bg-black/25 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-2xl bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-4">
+      <StudioModalSheet
+        open={Boolean(outputPreviewOpen && outputFile)}
+        onClose={() => setOutputPreviewOpen(false)}
+        ariaLabel="Rendered video preview"
+        maxWidthClass="sm:max-w-2xl"
+      >
+        <div className="space-y-4 overflow-y-auto no-scrollbar">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <h3 className="text-base font-bold text-ink truncate">{outputFile}</h3>
@@ -931,7 +944,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   href={outputVideoUrl}
                   target="_blank"
                   rel="noreferrer"
-                  download={outputFile}
+                  download={outputFile ?? undefined}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors"
                 >
                   <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
@@ -961,21 +974,18 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 </button>
               )}
             </div>
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
 
       {/* Visual Controls Popover / Mobile Bottom Sheet */}
-      {controlsOpen && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close visual controls"
-            onClick={() => setControlsOpen(false)}
-            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-sm bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-5">
+      <StudioModalSheet
+        open={controlsOpen}
+        onClose={() => setControlsOpen(false)}
+        ariaLabel="Visual transfer controls"
+        maxWidthClass="sm:max-w-sm"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-5 overflow-y-auto no-scrollbar">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-ink">
                 {scope === 'body' ? 'Full-Body Transfer Controls' : 'Face Transfer Controls'}
@@ -1071,9 +1081,8 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 </div>
               </div>
             </div>
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
     </div>
   );
 };

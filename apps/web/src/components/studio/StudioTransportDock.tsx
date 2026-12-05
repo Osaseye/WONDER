@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Play,
   Pause,
@@ -26,6 +27,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   onPause,
   onClose,
 }) => {
+  const reduce = useReducedMotion();
   const [currentTime, setCurrentTime] = useState(0);
   const [realDurationSec, setRealDurationSec] = useState<number | null>(null);
   const onPauseRef = useRef(onPause);
@@ -125,7 +127,13 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   };
 
   return (
-    <div className="relative shrink-0 bg-white border-t border-line">
+    <motion.div
+      initial={reduce ? { opacity: 0 } : { opacity: 0, y: 24 }}
+      animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
+      exit={reduce ? { opacity: 0 } : { opacity: 0, y: 24 }}
+      transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      className="relative shrink-0 bg-white border-t border-line"
+    >
       {render.audioUrl && (
         <audio
           ref={audioRef}
@@ -260,6 +268,6 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 };

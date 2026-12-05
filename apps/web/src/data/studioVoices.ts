@@ -4,8 +4,10 @@ export interface StudioVoice {
   id: string;
   name: string;
   accent: string;
+  gender?: 'Male' | 'Female';
   style: string;
   isCustom?: boolean;
+  isSaving?: boolean;
 }
 
 export interface StudioRender {
@@ -46,32 +48,37 @@ export const STARTER_VOICES: StudioVoice[] = [
   {
     id: 'tunde-ng',
     name: 'Tunde',
-    accent: 'Nigerian English',
-    style: 'Warm Narration',
-  },
-  {
-    id: 'amara-ng',
-    name: 'Amara',
-    accent: 'Nigerian English',
-    style: 'Conversational',
-  },
-  {
-    id: 'kemi-pidgin',
-    name: 'Kemi',
-    accent: 'Pidgin',
-    style: 'Expressive Studio',
-  },
-  {
-    id: 'david-uk',
-    name: 'David',
-    accent: 'British',
-    style: 'Documentary',
+    accent: 'Nigerian',
+    gender: 'Male',
+    style: 'Male · Warm Narration',
   },
   {
     id: 'clara-us',
     name: 'Clara',
     accent: 'American',
-    style: 'Broadcast',
+    gender: 'Female',
+    style: 'Female · Studio Broadcast',
+  },
+  {
+    id: 'oliver-uk',
+    name: 'Oliver',
+    accent: 'British',
+    gender: 'Male',
+    style: 'Male · Crisp Documentary',
+  },
+  {
+    id: 'zuri-za',
+    name: 'Zuri',
+    accent: 'South African',
+    gender: 'Female',
+    style: 'Female · Expressive Story',
+  },
+  {
+    id: 'isla-au',
+    name: 'Isla',
+    accent: 'Australian',
+    gender: 'Female',
+    style: 'Female · Calm Editorial',
   },
 ];
 

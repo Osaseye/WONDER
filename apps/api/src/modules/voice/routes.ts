@@ -82,7 +82,31 @@ export async function voiceRoutes(app: FastifyInstance) {
     if (error) {
       return reply.status(500).send({ error: 'Failed to load voice profiles', details: error.message });
     }
-    return { voices: data };
+
+    // Deduplicate custom voices by case-insensitive name (keep newest, prune stale duplicates)
+    const seenCustomNames = new Set<string>();
+    const duplicateIdsToDelete: string[] = [];
+    const deduped = (data ?? []).filter((row) => {
+      if (!row.is_custom || row.user_id !== user.id) return true;
+      const key = String(row.name ?? '').trim().toLowerCase();
+      if (!key) return true;
+      if (seenCustomNames.has(key)) {
+        duplicateIdsToDelete.push(String(row.id));
+        return false;
+      }
+      seenCustomNames.add(key);
+      return true;
+    });
+
+    if (duplicateIdsToDelete.length > 0) {
+      void supabase
+        .from('voices')
+        .delete()
+        .in('id', duplicateIdsToDelete)
+        .eq('user_id', user.id);
+    }
+
+    return { voices: deduped };
   });
 
   app.post('/tts', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -127,27 +151,44 @@ export async function voiceRoutes(app: FastifyInstance) {
 
     if (supabase) {
       const cleanName = parsed.data.name.trim();
-      const { data: existingVoice } = await supabase
+      const normalizedKey = cleanName.toLowerCase();
+
+      const { data: allCustom } = await supabase
         .from('voices')
-        .select('id')
+        .select('id, name')
         .eq('user_id', user.id)
         .eq('is_custom', true)
-        .ilike('name', cleanName)
-        .maybeSingle();
+        .order('created_at', { ascending: false });
+
+      const matching = (allCustom ?? []).filter(
+        (v) => String(v.name ?? '').trim().toLowerCase() === normalizedKey
+      );
+      const primaryMatch = matching[0];
+      const extraDuplicateIds = matching.slice(1).map((v) => String(v.id));
+
+      if (extraDuplicateIds.length > 0) {
+        await supabase
+          .from('voices')
+          .delete()
+          .in('id', extraDuplicateIds)
+          .eq('user_id', user.id);
+      }
 
       let voice;
       let error;
+      const isUpdate = Boolean(primaryMatch);
 
-      if (existingVoice) {
+      if (primaryMatch) {
         const res = await supabase
           .from('voices')
           .update({
+            name: cleanName,
             accent: parsed.data.accent,
-            style: 'Consent-Verified Clone',
+            style: 'Analyzing Voice…',
             consent_verified: true,
             reference_asset_id: parsed.data.referenceAssetId,
           })
-          .eq('id', existingVoice.id)
+          .eq('id', primaryMatch.id)
           .eq('user_id', user.id)
           .select()
           .single();
@@ -180,7 +221,9 @@ export async function voiceRoutes(app: FastifyInstance) {
         type: 'voice_clone',
         inputPayload: {
           ...parsed.data,
+          name: cleanName,
           voiceProfileId: voice.id,
+          isUpdate,
           ...(referenceR2Key ? { referenceR2Key } : {}),
         },
       });
@@ -247,6 +290,14 @@ export async function voiceRoutes(app: FastifyInstance) {
     if (error) {
       return reply.status(500).send({ error: 'Failed to delete voice profile', details: error.message });
     }
+
+    // Also prune internal voice_clone registration jobs tied to this deleted profile
+    void supabase
+      .from('jobs')
+      .delete()
+      .eq('user_id', user.id)
+      .eq('type', 'voice_clone')
+      .contains('input_payload', { voiceProfileId: id });
 
     return { deleted: true, id };
   });

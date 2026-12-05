@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   X,
   Play,
@@ -11,16 +12,28 @@ import {
   FilmSlate,
   Waveform,
   Trash,
+  GearSix,
+  CircleNotch,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { StudioSlideDrawer } from '@/components/common/StudioOverlay';
 import { WONDER_PLANS, type PlanTier } from '@/data/billingConfig';
 import type { StudioRender, StudioVoice } from '@/data/studioVoices';
+import { getSupabaseClient } from '@/lib/supabase';
 import { wonderApi, type JobRecord } from '@/services/api';
+
+export interface SavingVoiceClone {
+  tempId: string;
+  name: string;
+  accent: string;
+}
 
 interface StudioLibraryDrawerProps {
   open: boolean;
   onClose: () => void;
   voices: StudioVoice[];
+  savingVoices?: SavingVoiceClone[];
+  defaultTab?: 'creations' | 'voices' | 'renders';
   selectedVoiceId: string;
   onSelectVoice: (id: string) => void;
   onDeleteVoice?: (voice: StudioVoice) => void;
@@ -76,6 +89,8 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   open,
   onClose,
   voices,
+  savingVoices = [],
+  defaultTab,
   selectedVoiceId,
   onSelectVoice,
   onDeleteVoice,
@@ -90,6 +105,8 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   tokenBalance,
   onUpgradeClick,
 }) => {
+  const navigate = useNavigate();
+  const reduce = useReducedMotion();
   const [tab, setTab] = useState<'creations' | 'voices' | 'renders'>('creations');
   const [filter, setFilter] = useState<StudioFilter>('all');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
@@ -101,7 +118,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     setLoadingJobs(true);
     try {
       const res = await wonderApi.listJobs();
-      setJobs(res.jobs ?? []);
+      setJobs((res.jobs ?? []).filter((j) => j.type !== 'voice_clone'));
     } catch {
       // Keep existing list when offline or unauthenticated
     } finally {
@@ -113,10 +130,17 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   useEffect(() => {
     if (!open) return;
     let active = true;
+    if (defaultTab) {
+      Promise.resolve().then(() => {
+        if (active) setTab(defaultTab);
+      });
+    }
     wonderApi
       .listJobs()
       .then((res) => {
-        if (active) setJobs(res.jobs ?? []);
+        if (active) {
+          setJobs((res.jobs ?? []).filter((j) => j.type !== 'voice_clone'));
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -125,7 +149,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, defaultTab]);
 
   const handleDeleteCreation = async (jobId: string) => {
     try {
@@ -140,7 +164,16 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     }
   };
 
-  if (!open) return null;
+  const handleSignOut = async () => {
+    try {
+      const sb = getSupabaseClient();
+      if (sb) await sb.auth.signOut();
+    } catch {
+      // Ignore sign-out network errors
+    }
+    onClose();
+    navigate('/signin');
+  };
 
   const currentPlan =
     WONDER_PLANS.find((p) => p.id === planTier) ?? WONDER_PLANS[0];
@@ -150,19 +183,10 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   );
   const filteredJobs = jobs.filter((j) => matchesFilter(j.type, filter));
   const isCreationsLoading = !hasLoadedJobs || (loadingJobs && jobs.length === 0);
+  const totalVoiceCount = voices.length + savingVoices.length;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end font-display">
-      {/* Backdrop */}
-      <button
-        type="button"
-        aria-label="Close library drawer"
-        onClick={onClose}
-        className="flex-1 bg-black/20 backdrop-blur-[2px]"
-      />
-
-      {/* Spacious Slide-Over Panel (Zero visible scrollbar) */}
-      <aside className="w-full max-w-[460px] h-full bg-white border-l border-line shadow-studio-lg flex flex-col justify-between">
+    <StudioSlideDrawer open={open} onClose={onClose} ariaLabel="Studio library">
         {/* Top Bar */}
         <div className="px-6 sm:px-8 h-20 shrink-0 border-b border-line flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed">
@@ -172,7 +196,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   id: 'creations',
                   label: hasLoadedJobs ? `Creations (${jobs.length})` : 'Creations (…)',
                 },
-                { id: 'voices', label: `Voices (${voices.length})` },
+                { id: 'voices', label: `Voices (${totalVoiceCount})` },
                 { id: 'renders', label: `Session (${renders.length})` },
               ] as const
             ).map((item) => (
@@ -180,13 +204,16 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`relative px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                   tab === item.id
                     ? 'bg-white text-ink shadow-xs'
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
-                {item.label}
+                {item.id === 'voices' && savingVoices.length > 0 && (
+                  <CircleNotch weight="bold" className="w-3 h-3 animate-spin text-ink shrink-0" />
+                )}
+                <span>{item.label}</span>
               </button>
             ))}
           </div>
@@ -203,8 +230,16 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
 
         {/* Airy Scrollable Drawer Body (Hidden Scrollbar) */}
         <div className="flex-1 overflow-y-auto no-scrollbar px-6 sm:px-8 py-6">
+          <AnimatePresence mode="wait" initial={false}>
           {tab === 'creations' && (
-            <div className="space-y-5">
+            <motion.div
+              key="tab-creations"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-5"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1 flex-wrap">
                   {(
@@ -379,11 +414,18 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   })}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
 
           {tab === 'voices' && (
-            <div className="space-y-6">
+            <motion.div
+              key="tab-voices"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-6"
+            >
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
                   Custom Cloned Voices
@@ -400,7 +442,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </button>
               </div>
 
-              {voices.length === 0 ? (
+              {voices.length === 0 && savingVoices.length === 0 ? (
                 <div className="py-12 text-center space-y-3 border-y border-line">
                   <p className="text-sm font-semibold text-ink">No saved voices yet</p>
                   <p className="text-xs text-ink-secondary max-w-[260px] mx-auto">
@@ -419,6 +461,27 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-line border-y border-line">
+                  {savingVoices.map((saving) => (
+                    <div
+                      key={saving.tempId}
+                      className="py-4 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
+                          <span className="truncate">{saving.name}</span>
+                        </div>
+                        <div className="text-xs text-ink-secondary truncate">
+                          {saving.accent} · Analyzing voice profile on GPU…
+                        </div>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0">
+                        <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                        <span>Saving…</span>
+                      </span>
+                    </div>
+                  ))}
+
                   {voices.map((voice) => {
                     const selected = voice.id === selectedVoiceId;
                     return (
@@ -471,11 +534,18 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   })}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
 
           {tab === 'renders' && (
-            <div className="space-y-6">
+            <motion.div
+              key="tab-renders"
+              initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-6"
+            >
               <span className="block font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
                 Current Session Masters
               </span>
@@ -563,8 +633,9 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   })}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
 
         {/* Bottom Plan & Account Footer */}
@@ -601,16 +672,26 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
 
           <div className="pt-4 border-t border-line flex items-center justify-between text-xs">
             <span className="text-ink-secondary">{roleLabel} Workspace</span>
-            <Link
-              to="/signin"
-              className="inline-flex items-center gap-1.5 font-medium text-ink-secondary hover:text-ink transition-colors"
-            >
-              <SignOut weight="bold" className="w-3.5 h-3.5" />
-              <span>Sign out</span>
-            </Link>
+            <div className="flex items-center gap-4">
+              <Link
+                to="/settings"
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 font-medium text-ink-secondary hover:text-ink transition-colors"
+              >
+                <GearSix weight="bold" className="w-3.5 h-3.5" />
+                <span>Settings</span>
+              </Link>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 font-medium text-ink-secondary hover:text-ink transition-colors"
+              >
+                <SignOut weight="bold" className="w-3.5 h-3.5" />
+                <span>Sign out</span>
+              </button>
+            </div>
           </div>
         </div>
-      </aside>
-    </div>
+    </StudioSlideDrawer>
   );
 };

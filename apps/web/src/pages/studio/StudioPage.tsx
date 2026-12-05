@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   CaretDown,
   SlidersHorizontal,
@@ -13,17 +14,24 @@ import {
   X,
   Coins,
   Trash,
+  GearSix,
+  CircleNotch,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
-import { StudioLibraryDrawer } from '@/components/studio/StudioLibraryDrawer';
+import {
+  StudioLibraryDrawer,
+  type SavingVoiceClone,
+} from '@/components/studio/StudioLibraryDrawer';
 import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
 import { StudioAssistant } from '@/components/studio/StudioAssistant';
 import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
+import { loadStudioPreferences } from '@/lib/studioSettings';
 import { useTokenRealtime } from '@/hooks/useTokenRealtime';
 import { uploadFileToR2, wonderApi } from '@/services/api';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
@@ -85,23 +93,55 @@ function loadHiddenPresetIds(): string[] {
 
 function buildSortedStarterVoices(preferredLanguages: string[], hiddenIds: string[]): StudioVoice[] {
   const hidden = new Set(hiddenIds);
-  const visible = STARTER_VOICES.filter((v) => !hidden.has(v.id));
-  const pool = visible;
+  const pool = STARTER_VOICES.filter((v) => !hidden.has(v.id));
   if (preferredLanguages.length === 0) return pool;
+  const matchesPref = (accent: string) =>
+    preferredLanguages.some(
+      (lang) =>
+        lang.toLowerCase().includes(accent.toLowerCase()) ||
+        accent.toLowerCase().includes(lang.toLowerCase())
+    );
   return [...pool].sort((a, b) => {
-    const aMatch = preferredLanguages.includes(a.accent) ? 0 : 1;
-    const bMatch = preferredLanguages.includes(b.accent) ? 0 : 1;
+    const aMatch = matchesPref(a.accent) ? 0 : 1;
+    const bMatch = matchesPref(b.accent) ? 0 : 1;
     return aMatch - bMatch;
   });
 }
 
+function dedupeCustomVoices(customList: StudioVoice[]): StudioVoice[] {
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const out: StudioVoice[] = [];
+  for (const voice of customList) {
+    const cleanNameKey = voice.name.trim().toLowerCase();
+    if (!voice.id || seenIds.has(voice.id) || (cleanNameKey && seenNames.has(cleanNameKey))) {
+      continue;
+    }
+    seenIds.add(voice.id);
+    if (cleanNameKey) seenNames.add(cleanNameKey);
+    out.push(voice);
+  }
+  return out;
+}
+
 export const StudioPage: React.FC = () => {
+  const reduce = useReducedMotion();
   const profile = useMemo(() => loadOnboardingProfile(), []);
+  const initialPrefs = useMemo(() => loadStudioPreferences(), []);
+  const initialControlPreset = useMemo(
+    () =>
+      VOICE_CONTROL_PRESETS.find((p) => p.id === initialPrefs.defaultControlPresetId) ??
+      VOICE_CONTROL_PRESETS[0],
+    [initialPrefs.defaultControlPresetId]
+  );
 
   const [engine, setEngine] = useState<EngineTab>('voice');
   const [mobileEngineOpen, setMobileEngineOpen] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('tts');
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryDefaultTab, setLibraryDefaultTab] = useState<
+    'creations' | 'voices' | 'renders' | undefined
+  >(undefined);
   const [openSheet, setOpenSheet] = useState<OpenSheet>('none');
   const [dockVisible, setDockVisible] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -111,11 +151,12 @@ export const StudioPage: React.FC = () => {
   const [voices, setVoices] = useState<StudioVoice[]>(() =>
     buildSortedStarterVoices(profile.languages ?? [], loadHiddenPresetIds())
   );
+  const [savingVoices, setSavingVoices] = useState<SavingVoiceClone[]>([]);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(voices[0]?.id ?? 'tunde-ng');
-  const [speed, setSpeed] = useState(1.0);
-  const [stability, setStability] = useState(88);
-  const [expressiveness, setExpressiveness] = useState(50);
-  const [format, setFormat] = useState<'WAV 48kHz' | 'MP3 320k'>('WAV 48kHz');
+  const [speed, setSpeed] = useState(initialControlPreset.speed);
+  const [stability, setStability] = useState(initialControlPreset.stability);
+  const [expressiveness, setExpressiveness] = useState(initialControlPreset.expressiveness);
+  const [format, setFormat] = useState<'WAV 48kHz' | 'MP3 320k'>(initialPrefs.defaultAudioFormat);
   const [controlPrompt, setControlPrompt] = useState('');
   const [controlAdvice, setControlAdvice] = useState<string | null>(null);
 
@@ -163,14 +204,44 @@ export const StudioPage: React.FC = () => {
     actionLabel: string;
   } | null>(null);
 
-  // Load authenticated user, live balance, ledger, and cloned voice profiles
+  const refreshVoicesFromApi = useCallback(() => {
+    wonderApi
+      .listVoiceProfiles()
+      .then((res) => {
+        const customRaw: StudioVoice[] = (res.voices ?? [])
+          .filter((v) => v.is_custom)
+          .map((v) => ({
+            id: v.id,
+            name: v.name,
+            accent: v.accent,
+            style: v.style,
+            isCustom: true,
+          }));
+        const uniqueCustom = dedupeCustomVoices(customRaw);
+        const currentHidden = loadHiddenPresetIds();
+        const presets = buildSortedStarterVoices(profile.languages ?? [], currentHidden);
+        setVoices([...uniqueCustom, ...presets]);
+      })
+      .catch(() => {});
+  }, [profile.languages]);
+
+  // Load authenticated user, live balance, ledger, and cloned voice profiles (idempotent across logins)
   useEffect(() => {
     const sb = getSupabaseClient();
+    let sub: { unsubscribe: () => void } | null = null;
     if (sb) {
       sb.auth
         .getUser()
         .then(({ data }) => setUserId(data.user?.id ?? null))
         .catch(() => {});
+
+      const { data: authListener } = sb.auth.onAuthStateChange((event, session) => {
+        setUserId(session?.user?.id ?? null);
+        if (event === 'SIGNED_IN') {
+          refreshVoicesFromApi();
+        }
+      });
+      sub = authListener.subscription;
     }
 
     wonderApi
@@ -194,27 +265,12 @@ export const StudioPage: React.FC = () => {
         // Keep starter 50-token local state when unauthenticated or offline
       });
 
-    wonderApi
-      .listVoiceProfiles()
-      .then((res) => {
-        const custom: StudioVoice[] = (res.voices ?? [])
-          .filter((v) => v.is_custom)
-          .map((v) => ({
-            id: v.id,
-            name: v.name,
-            accent: v.accent,
-            style: v.style,
-            isCustom: true,
-          }));
-        if (custom.length > 0) {
-          setVoices((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            return [...custom.filter((c) => !seen.has(c.id)), ...prev];
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
+    refreshVoicesFromApi();
+
+    return () => {
+      sub?.unsubscribe();
+    };
+  }, [refreshVoicesFromApi]);
 
   const handleRealtimeBalance = useCallback(
     (update: { creditsRemaining?: number; tier?: PlanTier }) => {
@@ -597,56 +653,75 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
-    setGenerating(true);
     const accent = profile.languages?.[0] ?? 'Nigerian English';
-    let jobDispatched = false;
+    const tempId = `saving-${Date.now()}`;
 
-    try {
-      const asset = await uploadFileToR2(fileToSave, {
-        kind: 'audio',
-        originStudio: 'voice',
-      });
-      const res = await wonderApi.requestVoiceClone({
-        name,
-        accent,
-        referenceAssetId: asset.id,
-        consentConfirmed: true,
-      });
-      jobDispatched = true;
-      const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
+    // Immediately clear the Clone screen and return to TTS while saving in the background!
+    setCloneName('');
+    setCloneReady(false);
+    setCloneFile(null);
+    setCloneFileObj(null);
+    setCloneSeconds(0);
+    setVoiceMode('tts');
+    setSavingVoices((prev) => [
+      { tempId, name, accent },
+      ...prev.filter((item) => item.name.trim().toLowerCase() !== name.toLowerCase()),
+    ]);
+    toast('Saving voice profile in Library…', {
+      description: `${name} is being analyzed in the background — you can keep creating right away.`,
+    });
 
-      const analysisLabel =
-        stepMessage && stepMessage.includes('Hz')
-          ? stepMessage.replace(/^Voice analyzed:\s*/i, '')
-          : 'Acoustic Clone Ready';
+    const capturedFile = fileToSave;
+    void (async () => {
+      let jobDispatched = false;
+      try {
+        const asset = await uploadFileToR2(capturedFile, {
+          kind: 'audio',
+          originStudio: 'voice',
+        });
+        const res = await wonderApi.requestVoiceClone({
+          name,
+          accent,
+          referenceAssetId: asset.id,
+          consentConfirmed: true,
+        });
+        jobDispatched = true;
+        const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
 
-      const newVoice: StudioVoice = {
-        id: res.voice?.id || `custom-${Date.now()}`,
-        name,
-        accent,
-        style: analysisLabel,
-        isCustom: true,
-      };
-      setVoices((prev) => [newVoice, ...prev.filter((v) => v.id !== newVoice.id)]);
-      setSelectedVoiceId(newVoice.id);
-      setCloneName('');
-      setCloneReady(false);
-      setCloneFile(null);
-      setCloneFileObj(null);
-      setCloneSeconds(0);
-      setVoiceMode('tts');
-      toast.success('Voice analyzed & cloned on GPU', {
-        description: stepMessage || `${name} is now active in Voice Studio.`,
-      });
-    } catch (err) {
-      if (!jobDispatched) {
-        refundLocalOptimistic(TOKEN_COSTS.voiceClone, 'Reverted failed Voice Clone request');
+        const analysisLabel =
+          stepMessage && stepMessage.includes('Hz')
+            ? stepMessage.replace(/^Voice analyzed:\s*/i, '')
+            : 'Acoustic Clone Ready';
+
+        const newVoice: StudioVoice = {
+          id: res.voice?.id || `custom-${Date.now()}`,
+          name,
+          accent,
+          style: analysisLabel,
+          isCustom: true,
+        };
+        setVoices((prev) => {
+          const presets = prev.filter((v) => !v.isCustom);
+          const nextCustom = dedupeCustomVoices([
+            newVoice,
+            ...prev.filter((v) => v.isCustom),
+          ]);
+          return [...nextCustom, ...presets];
+        });
+        setSelectedVoiceId(newVoice.id);
+        toast.success('Voice profile ready in Library', {
+          description: stepMessage || `${name} is now active in Voice Studio.`,
+        });
+      } catch (err) {
+        if (!jobDispatched) {
+          refundLocalOptimistic(TOKEN_COSTS.voiceClone, 'Reverted failed Voice Clone request');
+        }
+        const message = err instanceof Error ? err.message : 'Unable to save voice clone';
+        toast.error('Voice cloning failed', { description: message });
+      } finally {
+        setSavingVoices((prev) => prev.filter((item) => item.tempId !== tempId));
       }
-      const message = err instanceof Error ? err.message : 'Unable to save voice clone';
-      toast.error('Voice cloning failed', { description: message });
-    } finally {
-      setGenerating(false);
-    }
+    })();
   };
 
   const handleConvertVoice = async () => {
@@ -768,16 +843,23 @@ export const StudioPage: React.FC = () => {
                   setEngine(item.id);
                   setOpenSheet('none');
                 }}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
                   active
-                    ? 'bg-ink text-white'
+                    ? 'text-white'
                     : 'text-ink-secondary hover:text-ink hover:bg-black/[0.04]'
                 }`}
               >
-                <span>{item.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="studio-engine-pill"
+                    transition={{ duration: reduce ? 0 : 0.24, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute inset-0 rounded-full bg-ink"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
                 {item.id !== 'voice' && (
                   <span
-                    className={`font-mono text-[10px] ${
+                    className={`relative z-10 font-mono text-[10px] ${
                       active ? 'text-white/70' : 'text-ink-muted'
                     }`}
                   >
@@ -789,45 +871,53 @@ export const StudioPage: React.FC = () => {
           })}
         </nav>
 
-        {/* Right Controls (Mobile Engine Pill + Library + Plan) */}
-        <div className="flex items-center gap-2">
+        {/* Right Controls (Mobile Engine Pill + Library + Plan + Settings) */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {/* Mobile Engine Selector Pill */}
           <div className="relative md:hidden">
             <button
               type="button"
               onClick={() => setMobileEngineOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-line-strong text-xs font-semibold text-ink bg-white"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong text-xs font-semibold text-ink bg-white"
             >
               <span>{engineLabels[engine]}</span>
               <CaretDown weight="bold" className="w-3 h-3 text-ink-muted" />
             </button>
 
-            {mobileEngineOpen && (
-              <div className="absolute right-0 top-full mt-2 w-40 p-1.5 rounded-2xl bg-white border border-black/[0.08] shadow-studio-lg z-40">
-                {(['voice', 'visual', 'create'] as const).map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => {
-                      setEngine(item);
-                      setMobileEngineOpen(false);
-                    }}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between ${
-                      engine === item
-                        ? 'bg-ink text-white'
-                        : 'text-ink-secondary hover:bg-canvas-recessed hover:text-ink'
-                    }`}
-                  >
-                    <span>{engineLabels[item]} Studio</span>
-                    {item !== 'voice' && (
-                      <span className="font-mono text-[10px] opacity-70">
-                        {item === 'visual' ? 'P3' : 'P4'}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
+            <AnimatePresence>
+              {mobileEngineOpen && (
+                <motion.div
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.96 }}
+                  animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+                  exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.96 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute right-0 top-full mt-2 w-40 p-1.5 rounded-2xl bg-white border border-black/[0.08] shadow-studio-lg z-40"
+                >
+                  {(['voice', 'visual', 'create'] as const).map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => {
+                        setEngine(item);
+                        setMobileEngineOpen(false);
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between ${
+                        engine === item
+                          ? 'bg-ink text-white'
+                          : 'text-ink-secondary hover:bg-canvas-recessed hover:text-ink'
+                      }`}
+                    >
+                      <span>{engineLabels[item]} Studio</span>
+                      {item !== 'voice' && (
+                        <span className="font-mono text-[10px] opacity-70">
+                          {item === 'visual' ? 'P3' : 'P4'}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           <button
@@ -842,11 +932,23 @@ export const StudioPage: React.FC = () => {
           <button
             type="button"
             data-wonder-target="library-btn"
-            onClick={() => setLibraryOpen(true)}
+            onClick={() => {
+              setLibraryDefaultTab(savingVoices.length > 0 ? 'voices' : undefined);
+              setLibraryOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors"
           >
-            <Stack weight="bold" className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline sm:inline">Library</span>
+            {savingVoices.length > 0 ? (
+              <>
+                <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink shrink-0" />
+                <span>Saving…</span>
+              </>
+            ) : (
+              <>
+                <Stack weight="bold" className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline sm:inline">Library</span>
+              </>
+            )}
           </button>
 
           <button
@@ -858,21 +960,29 @@ export const StudioPage: React.FC = () => {
             <span className="font-mono tabular-nums">{tokenBalance.toLocaleString()}</span>
             <span className="hidden sm:inline text-ink-secondary font-medium">tokens · + Top up</span>
           </button>
+
+          <Link
+            to="/settings"
+            data-wonder-target="settings-btn"
+            aria-label="Workspace settings"
+            title="Settings"
+            className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-line-strong hover:border-ink text-ink bg-white transition-colors shrink-0"
+          >
+            <GearSix weight="bold" className="w-4 h-4" />
+          </Link>
         </div>
       </header>
 
-      {/* Wide Open Center Creation Stage (Create locks cleanly to single viewport) */}
+      {/* Wide Open Center Creation Stage (Zero overflow clipping on compact viewports) */}
       <main
-        className={`relative z-10 flex-1 min-h-0 w-full mx-auto px-4 sm:px-8 pt-2 sm:pt-3 pb-4 sm:pb-5 flex flex-col ${
-          engine === 'create'
-            ? 'max-w-4xl overflow-hidden'
-            : 'max-w-3xl overflow-y-auto no-scrollbar lg:overflow-hidden'
+        className={`relative z-10 flex-1 min-h-0 w-full mx-auto px-4 sm:px-8 pt-2 sm:pt-3 pb-3 sm:pb-4 flex flex-col overflow-y-auto no-scrollbar ${
+          engine === 'create' ? 'max-w-4xl' : 'max-w-3xl'
         }`}
       >
         {engine === 'voice' && (
           <>
             {/* Clean Mode Tabs */}
-            <div className="flex items-center justify-between gap-4 pb-5 border-b border-line shrink-0">
+            <div className="flex items-center justify-between gap-4 pb-4 sm:pb-5 border-b border-line shrink-0">
               <div
                 role="tablist"
                 aria-label="Voice Studio modes"
@@ -897,14 +1007,21 @@ export const StudioPage: React.FC = () => {
                         setVoiceMode(tab.id);
                         setOpenSheet('none');
                       }}
-                      className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                      className={`relative px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-ink text-white'
+                          ? 'text-white'
                           : 'text-ink-secondary hover:text-ink hover:bg-canvas-recessed'
                       }`}
                     >
-                      <span className="sm:hidden">{tab.short}</span>
-                      <span className="hidden sm:inline">{tab.label}</span>
+                      {active && (
+                        <motion.span
+                          layoutId="voice-mode-pill"
+                          transition={{ duration: reduce ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+                          className="absolute inset-0 rounded-full bg-ink"
+                        />
+                      )}
+                      <span className="relative z-10 sm:hidden">{tab.short}</span>
+                      <span className="relative z-10 hidden sm:inline">{tab.label}</span>
                     </button>
                   );
                 })}
@@ -1004,7 +1121,8 @@ export const StudioPage: React.FC = () => {
 
             {/* MODE 2: VOICE CLONING */}
             {voiceMode === 'clone' && (
-              <div className="flex-1 flex flex-col justify-center max-w-lg mx-auto w-full space-y-5">
+              <div className="flex-1 flex flex-col py-4 max-w-lg mx-auto w-full">
+                <div className="my-auto w-full space-y-5">
                 <div>
                   <div className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted mb-1.5">
                     <ShieldCheck weight="fill" className="w-3.5 h-3.5 text-ink" />
@@ -1125,21 +1243,20 @@ export const StudioPage: React.FC = () => {
                 <div>
                   <button
                     type="button"
-                    disabled={generating}
                     onClick={handleSaveClone}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-sm font-semibold transition-colors tactile-press"
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors tactile-press"
                   >
-                    {generating
-                      ? 'Saving Voice...'
-                      : `Save Voice Profile · ${TOKEN_COSTS.voiceClone} tokens`}
+                    {`Save Voice Profile · ${TOKEN_COSTS.voiceClone} tokens`}
                   </button>
+                </div>
                 </div>
               </div>
             )}
 
             {/* MODE 3: VOICE CONVERSION */}
             {voiceMode === 'convert' && (
-              <div className="flex-1 flex flex-col justify-center max-w-lg mx-auto w-full space-y-5">
+              <div className="flex-1 flex flex-col py-4 max-w-lg mx-auto w-full">
+                <div className="my-auto w-full space-y-5">
                 <div>
                   <h2 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-ink mb-1">
                     Convert a vocal take.
@@ -1211,6 +1328,7 @@ export const StudioPage: React.FC = () => {
                       : `Convert Voice · ${TOKEN_COSTS.voiceConvert} tokens`}
                   </button>
                 </div>
+                </div>
               </div>
             )}
           </>
@@ -1238,17 +1356,15 @@ export const StudioPage: React.FC = () => {
       </main>
 
       {/* Responsive Popover / Mobile Bottom Sheet for Voice & Delivery Controls */}
-      {openSheet !== 'none' && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6">
-          <button
-            type="button"
-            aria-label="Close panel"
-            onClick={() => setOpenSheet('none')}
-            className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-          />
-
-          <div className="relative z-10 w-full sm:max-w-sm bg-white border-t sm:border border-black/[0.08] rounded-t-3xl sm:rounded-3xl shadow-studio-lg p-6 space-y-5">
-            <div className="flex items-center justify-between">
+      <StudioModalSheet
+        open={openSheet !== 'none'}
+        onClose={() => setOpenSheet('none')}
+        ariaLabel={openSheet === 'voice' ? 'Select voice' : 'Delivery controls'}
+        maxWidthClass="sm:max-w-sm"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-5 flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between shrink-0">
               <h3 className="text-base font-bold text-ink">
                 {openSheet === 'voice' ? 'Select Voice' : 'Delivery Controls'}
               </h3>
@@ -1264,11 +1380,30 @@ export const StudioPage: React.FC = () => {
 
             {openSheet === 'voice' ? (
               <div className="space-y-4 max-h-[65vh] overflow-y-auto no-scrollbar">
-                {voices.some((v) => v.isCustom) && (
+                {(voices.some((v) => v.isCustom) || savingVoices.length > 0) && (
                   <div className="space-y-2">
                     <span className="block font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
                       My Cloned Voices
                     </span>
+                    {savingVoices.map((saving) => (
+                      <div
+                        key={saving.tempId}
+                        className="w-full px-3.5 py-2.5 rounded-2xl border border-line bg-canvas-recessed/70 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-ink truncate">
+                            {saving.name}
+                          </div>
+                          <div className="text-xs text-ink-secondary mt-0.5 truncate">
+                            {saving.accent} · Analyzing in Library…
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-ink shrink-0">
+                          <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                          <span>Saving…</span>
+                        </span>
+                      </div>
+                    ))}
                     {voices
                       .filter((v) => v.isCustom)
                       .map((voice) => {
@@ -1567,15 +1702,19 @@ export const StudioPage: React.FC = () => {
                 </div>
               </div>
             )}
-          </div>
         </div>
-      )}
+      </StudioModalSheet>
 
       {/* Slide-Over Library Drawer */}
       <StudioLibraryDrawer
         open={libraryOpen}
-        onClose={() => setLibraryOpen(false)}
+        onClose={() => {
+          setLibraryOpen(false);
+          setLibraryDefaultTab(undefined);
+        }}
         voices={voices.filter((v) => v.isCustom)}
+        savingVoices={savingVoices}
+        defaultTab={libraryDefaultTab}
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={setSelectedVoiceId}
         onDeleteVoice={handleDeleteVoice}
@@ -1668,19 +1807,21 @@ export const StudioPage: React.FC = () => {
       />
 
       {/* Bottom Transport Dock (Voice Studio only, shown when playing a real render) */}
-      {engine === 'voice' && dockVisible && activeRender && (
-        <StudioTransportDock
-          key={activeRender.id}
-          render={activeRender}
-          isPlaying={isPlaying}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onClose={() => {
-            setIsPlaying(false);
-            setDockVisible(false);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {engine === 'voice' && dockVisible && activeRender && (
+          <StudioTransportDock
+            key={activeRender.id}
+            render={activeRender}
+            isPlaying={isPlaying}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onClose={() => {
+              setIsPlaying(false);
+              setDockVisible(false);
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 };
