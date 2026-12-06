@@ -35,7 +35,10 @@ GFPGAN_ONNX_URLS = [
 ]
 
 visual_image = (
-    modal.Image.debian_slim(python_version="3.11")
+    modal.Image.from_registry(
+        "nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04",
+        add_python="3.11",
+    )
     .apt_install(
         "ffmpeg",
         "git",
@@ -77,6 +80,11 @@ visual_image = (
     .run_commands(
         "pip uninstall -y onnxruntime && pip install --force-reinstall --no-deps 'onnxruntime-gpu>=1.18.0'",
         f"git clone --depth 1 https://github.com/KwaiVGI/LivePortrait.git {LIVEPORTRAIT_DIR}",
+    )
+    .env(
+        {
+            "LD_LIBRARY_PATH": "/usr/local/cuda/lib64:/usr/local/cuda/extras/CUPTI/lib64:/usr/lib/x86_64-linux-gnu",
+        }
     )
 )
 
@@ -247,7 +255,7 @@ def _match_skin_tone_lab(restored_bgr, reference_bgr, inner_mask):
 
 @app.cls(
     image=visual_image,
-    gpu="T4",
+    gpu="L4",
     volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
     scaledown_window=120,
@@ -378,6 +386,11 @@ class VisualEngine:
         self.gfpgan_session = gfpgan_sess
         self.gfpgan_input_name = gfpgan_sess.get_inputs()[0].name
         self.faceswap_ready = True
+        print(
+            f"[WONDER VisualEngine] ONNX active providers — "
+            f"gfpgan={gfpgan_sess.get_providers()}, "
+            f"inswapper={getattr(swapper, 'session', None).get_providers() if getattr(swapper, 'session', None) else providers}"
+        )
 
     def _pick_largest_face(self, faces: list[Any]):
         def _score(f: Any) -> float:

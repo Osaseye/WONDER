@@ -20,6 +20,68 @@ const renameJobSchema = z.object({
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const STALE_JOB_MS = 12 * 60 * 1000;
+
+async function reconcileStaleJobs(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  rows: Array<Record<string, unknown>>
+): Promise<Array<Record<string, unknown>>> {
+  const now = Date.now();
+  const staleRows = rows.filter((row) => {
+    const status = String(row.status ?? '');
+    if (status !== 'queued' && status !== 'processing') return false;
+    const rawTs = (row.updated_at ?? row.created_at) as string | undefined;
+    if (!rawTs) return false;
+    const ts = Date.parse(rawTs);
+    return Number.isFinite(ts) && now - ts > STALE_JOB_MS;
+  });
+
+  if (staleRows.length === 0) return rows;
+
+  const reconciledIds = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  for (const stale of staleRows) {
+    const jobId = String(stale.id);
+    const { data: updated } = await supabase
+      .from('jobs')
+      .update({
+        status: 'failed',
+        step_message: 'Render timed out',
+        error_message: 'Render timed out on GPU — tokens refunded.',
+        updated_at: nowIso,
+      })
+      .eq('id', jobId)
+      .in('status', ['queued', 'processing'])
+      .select('id, user_id, token_cost, type')
+      .maybeSingle();
+
+    if (updated) {
+      reconciledIds.add(jobId);
+      if (typeof updated.token_cost === 'number' && updated.token_cost > 0) {
+        await supabase.rpc('refund_user_tokens', {
+          p_user_id: updated.user_id,
+          p_amount: updated.token_cost,
+          p_reason: `Refund: timed out ${updated.type} job`,
+          p_job_id: jobId,
+        });
+      }
+    }
+  }
+
+  return rows.map((row) =>
+    reconciledIds.has(String(row.id))
+      ? {
+          ...row,
+          status: 'failed',
+          step_message: 'Render timed out',
+          error_message: 'Render timed out on GPU — tokens refunded.',
+          updated_at: nowIso,
+        }
+      : row
+  );
+}
+
 export async function jobRoutes(app: FastifyInstance) {
   // List recent jobs for current user
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -37,7 +99,11 @@ export async function jobRoutes(app: FastifyInstance) {
     if (error) {
       return reply.status(500).send({ error: 'Failed to list jobs', details: error.message });
     }
-    return { jobs: data };
+    const reconciled = await reconcileStaleJobs(
+      supabase,
+      (data ?? []) as Array<Record<string, unknown>>
+    );
+    return { jobs: reconciled };
   });
 
   // Poll a single job status
@@ -67,7 +133,10 @@ export async function jobRoutes(app: FastifyInstance) {
     if (error || !data) {
       return reply.status(404).send({ error: 'Job not found' });
     }
-    return { job: data };
+    const [reconciled] = await reconcileStaleJobs(supabase, [
+      data as Record<string, unknown>,
+    ]);
+    return { job: reconciled };
   });
 
   // Rename an owned creation / job record
