@@ -34,11 +34,22 @@ export interface SavingVoiceClone {
   accent: string;
 }
 
+export interface SavingVisualJob {
+  tempId: string;
+  jobId?: string;
+  title: string;
+  scope: 'face' | 'body';
+  resolution: '1080p' | '4K';
+  progressPercent: number;
+  stepMessage: string;
+}
+
 interface StudioLibraryDrawerProps {
   open: boolean;
   onClose: () => void;
   voices: StudioVoice[];
   savingVoices?: SavingVoiceClone[];
+  savingVisuals?: SavingVisualJob[];
   defaultTab?: 'creations' | 'voices' | 'renders';
   selectedVoiceId: string;
   onSelectVoice: (id: string) => void;
@@ -98,6 +109,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   onClose,
   voices,
   savingVoices = [],
+  savingVisuals = [],
   defaultTab,
   selectedVoiceId,
   onSelectVoice,
@@ -167,7 +179,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     return () => {
       active = false;
     };
-  }, [open, defaultTab]);
+  }, [open, defaultTab, savingVisuals.length]);
 
   const handleDeleteCreation = async (jobId: string) => {
     if (deletingJobIds[jobId]) return;
@@ -291,8 +303,19 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     100,
     Math.round((tokenBalance / Math.max(1, currentPlan.monthlyTokens)) * 100)
   );
-  const filteredJobs = jobs.filter((j) => matchesFilter(j.type, filter));
-  const isCreationsLoading = !hasLoadedJobs || (loadingJobs && jobs.length === 0);
+  const savingVisualJobIds = new Set(
+    savingVisuals.map((v) => v.jobId).filter((id): id is string => Boolean(id))
+  );
+  const visibleSavingVisuals =
+    filter === 'all' || filter === 'visual' ? savingVisuals : [];
+  const filteredJobs = jobs.filter(
+    (j) => !savingVisualJobIds.has(j.id) && matchesFilter(j.type, filter)
+  );
+  const isCreationsLoading =
+    visibleSavingVisuals.length === 0 &&
+    (!hasLoadedJobs || (loadingJobs && jobs.length === 0));
+  const totalCreationCount =
+    jobs.filter((j) => !savingVisualJobIds.has(j.id)).length + savingVisuals.length;
   const totalVoiceCount = voices.length + savingVoices.length;
 
   return (
@@ -304,7 +327,11 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
               [
                 {
                   id: 'creations',
-                  label: hasLoadedJobs ? `Creations (${jobs.length})` : 'Creations (…)',
+                  label: hasLoadedJobs
+                    ? `Creations (${totalCreationCount})`
+                    : savingVisuals.length > 0
+                      ? `Creations (${savingVisuals.length})`
+                      : 'Creations (…)',
                 },
                 { id: 'voices', label: `Voices (${totalVoiceCount})` },
                 { id: 'renders', label: `Session (${renders.length})` },
@@ -320,6 +347,9 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
+                {item.id === 'creations' && savingVisuals.length > 0 && (
+                  <CircleNotch weight="bold" className="w-3 h-3 animate-spin text-ink shrink-0" />
+                )}
                 {item.id === 'voices' && savingVoices.length > 0 && (
                   <CircleNotch weight="bold" className="w-3 h-3 animate-spin text-ink shrink-0" />
                 )}
@@ -401,7 +431,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     </div>
                   ))}
                 </div>
-              ) : filteredJobs.length === 0 ? (
+              ) : filteredJobs.length === 0 && visibleSavingVisuals.length === 0 ? (
                 <div className="py-12 text-center space-y-2 border-y border-line">
                   <p className="text-sm font-semibold text-ink">
                     No {filter === 'all' ? '' : `${filter} `}creations yet
@@ -412,6 +442,35 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-line border-y border-line">
+                  {visibleSavingVisuals.map((saving) => (
+                    <div key={saving.tempId} className="py-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink min-w-0">
+                              <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                              <span className="truncate">{saving.title}</span>
+                            </span>
+                          </div>
+                          <div className="font-mono text-[11px] text-ink-muted truncate">
+                            {saving.scope === 'body' ? 'Full-Body Transfer' : 'Face Transfer'} · {saving.resolution} · {saving.stepMessage}
+                          </div>
+                        </div>
+
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0 tabular-nums">
+                          <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                          <span>Saving… {saving.progressPercent}%</span>
+                        </span>
+                      </div>
+
+                      <div className="w-full h-1 rounded-full bg-line overflow-hidden">
+                        <div
+                          className="h-full bg-ink rounded-full transition-all duration-500"
+                          style={{ width: `${Math.max(8, Math.min(100, saving.progressPercent))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                   {filteredJobs.map((job) => {
                     const outUrl = job.output_url ?? job.outputUrl ?? null;
                     const createdRaw = job.created_at ?? job.createdAt;

@@ -23,15 +23,20 @@ import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import {
   StudioLibraryDrawer,
+  type SavingVisualJob,
   type SavingVoiceClone,
 } from '@/components/studio/StudioLibraryDrawer';
 import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
 import { StudioAssistant } from '@/components/studio/StudioAssistant';
-import { VisualStudioWorkspace } from '@/components/studio/VisualStudioWorkspace';
+import {
+  VisualStudioWorkspace,
+  type BackgroundVisualRequest,
+} from '@/components/studio/VisualStudioWorkspace';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
 import { loadStudioPreferences } from '@/lib/studioSettings';
+import { submitVisualJob } from '@/lib/studioApi';
 import { useTokenRealtime } from '@/hooks/useTokenRealtime';
 import { uploadFileToR2, wonderApi } from '@/services/api';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
@@ -155,6 +160,7 @@ export const StudioPage: React.FC = () => {
     buildSortedStarterVoices(profile.languages ?? [], loadHiddenPresetIds())
   );
   const [savingVoices, setSavingVoices] = useState<SavingVoiceClone[]>([]);
+  const [savingVisuals, setSavingVisuals] = useState<SavingVisualJob[]>([]);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(voices[0]?.id ?? 'tunde-ng');
   const [speed, setSpeed] = useState(initialControlPreset.speed);
   const [stability, setStability] = useState(initialControlPreset.stability);
@@ -727,6 +733,186 @@ export const StudioPage: React.FC = () => {
     [consumeTokens, pollAudioJob, refundLocalOptimistic]
   );
 
+  const startBackgroundVisualRender = useCallback(
+    (req: BackgroundVisualRequest): boolean => {
+      const actionLabel = `${req.scope === 'body' ? 'Full-Body' : 'Face'} Transfer (${req.resolution})`;
+      if (!consumeTokens(req.cost, actionLabel)) {
+        return false;
+      }
+
+      const tempId = `saving-visual-${Date.now()}`;
+      const updateSaving = (patch: Partial<SavingVisualJob>) => {
+        setSavingVisuals((prev) =>
+          prev.map((item) => (item.tempId === tempId ? { ...item, ...patch } : item))
+        );
+      };
+
+      setSavingVisuals((prev) => [
+        {
+          tempId,
+          title: req.title,
+          scope: req.scope,
+          resolution: req.resolution,
+          progressPercent: 10,
+          stepMessage: 'Preparing source photo & driving video…',
+        },
+        ...prev,
+      ]);
+
+      toast('Generating video in Library…', {
+        description: `${req.title} is processing in the background — you can keep creating right away.`,
+      });
+
+      void (async () => {
+        let jobDispatched = false;
+        try {
+          let resolvedSourceId = req.sourceAssetId;
+          let resolvedDrivingId = req.drivingAssetId;
+
+          if (!resolvedSourceId && req.sourceUploadPromise) {
+            updateSaving({ progressPercent: 14, stepMessage: 'Uploading source photo…' });
+            resolvedSourceId = await req.sourceUploadPromise;
+          }
+          if (!resolvedDrivingId && req.drivingUploadPromise) {
+            updateSaving({ progressPercent: 18, stepMessage: 'Uploading driving video…' });
+            resolvedDrivingId = await req.drivingUploadPromise;
+          }
+
+          const awaitedAngles =
+            req.extraAngleUploadPromises.length > 0
+              ? (await Promise.all(req.extraAngleUploadPromises)).filter(
+                  (id): id is string => Boolean(id)
+                )
+              : [];
+          const allExtraAngleIds = Array.from(
+            new Set([...req.extraAngleAssetIds, ...awaitedAngles])
+          );
+
+          if (resolvedSourceId && resolvedDrivingId) {
+            updateSaving({ progressPercent: 22, stepMessage: 'Queued on Visual GPU…' });
+            const { job } = await wonderApi.requestVisualGenerate({
+              scope: req.scope,
+              sourceAssetIds: [resolvedSourceId, ...allExtraAngleIds],
+              drivingVideoAssetId: resolvedDrivingId,
+              resolution: req.resolution,
+            });
+            jobDispatched = true;
+            updateSaving({ jobId: job.id, progressPercent: 26, stepMessage: 'Rendering video…' });
+
+            // Poll until completed or failed (up to ~12 min for longer 4K/1080p swaps)
+            let finalUrl: string | null = null;
+            for (let attempt = 0; attempt < 280; attempt += 1) {
+              await new Promise((r) => window.setTimeout(r, 2500));
+              const res = await wonderApi.getJob(job.id);
+              const j = res.job;
+              const prog = j.progressPercent ?? j.progress_percent;
+              const step = j.stepMessage ?? j.step_message;
+              const outUrl = j.outputUrl ?? j.output_url ?? null;
+              const errMsg = j.errorMessage ?? j.error_message;
+
+              const patch: Partial<SavingVisualJob> = {};
+              if (typeof prog === 'number') patch.progressPercent = prog;
+              if (step) patch.stepMessage = step;
+              if (Object.keys(patch).length > 0) updateSaving(patch);
+
+              if (j.status === 'completed') {
+                finalUrl = outUrl ?? req.localDrivingVideoUrl;
+                break;
+              }
+              if (j.status === 'failed') {
+                throw new Error(
+                  errMsg || 'Unable to process transfer. Try clear front lighting.'
+                );
+              }
+            }
+
+            if (!finalUrl) {
+              throw new Error('Video render timed out. Check Library → Creations shortly.');
+            }
+
+            setVisualRenders((prev) => [
+              {
+                id: job.id,
+                title: req.title,
+                scope: req.scope,
+                durationSec: 14,
+                resolution: req.resolution,
+                createdAt: 'Just now',
+                thumbnailUrl: req.sourcePreviewUrl,
+                videoUrl: finalUrl,
+              },
+              ...prev,
+            ]);
+            toast.success('Video ready in Library', {
+              description: `${req.title} finished in ${req.resolution}.`,
+              action: {
+                label: 'Open Library',
+                onClick: () => {
+                  setLibraryDefaultTab('creations');
+                  setLibraryOpen(true);
+                },
+              },
+            });
+          } else {
+            // Sample media fallback (no custom R2 files uploaded)
+            updateSaving({
+              progressPercent: 55,
+              stepMessage:
+                req.scope === 'body'
+                  ? 'Extracting full-body pose & motion…'
+                  : 'Mapping facial landmarks…',
+            });
+            const result = await submitVisualJob({
+              scope: req.scope,
+              sourceImageName: req.sourceImageName,
+              extraReferenceImageNames: req.extraReferenceImageNames,
+              drivingVideoName: req.drivingVideoName,
+              identityPreservation: req.identityPreservation,
+              motionOrExpressionTransfer: req.transferStrength,
+              lipSyncLock: req.lipSyncLock,
+              temporalConsistency: req.temporalConsistency,
+              resolution: req.resolution,
+            });
+            setVisualRenders((prev) => [
+              {
+                id: result.jobId,
+                title: result.outputFileName.replace(/\.mp4$/, ''),
+                scope: req.scope,
+                durationSec: 14,
+                resolution: result.resolution,
+                createdAt: result.createdAt,
+                thumbnailUrl: req.sourcePreviewUrl,
+                videoUrl: req.localDrivingVideoUrl,
+              },
+              ...prev,
+            ]);
+            toast.success('Video ready in Library', {
+              description: `${req.title} finished in ${result.resolution}.`,
+              action: {
+                label: 'Open Library',
+                onClick: () => {
+                  setLibraryDefaultTab('creations');
+                  setLibraryOpen(true);
+                },
+              },
+            });
+          }
+        } catch (err) {
+          if (!jobDispatched) {
+            refundLocalOptimistic(req.cost, `Reverted failed ${actionLabel}`);
+          }
+          const message = err instanceof Error ? err.message : 'Unable to process video transfer.';
+          toast.error('Video render failed', { description: message });
+        } finally {
+          setSavingVisuals((prev) => prev.filter((item) => item.tempId !== tempId));
+        }
+      })();
+
+      return true;
+    },
+    [consumeTokens, refundLocalOptimistic]
+  );
+
   // Receive optional voice profile handoff from Onboarding Step 4 and save cleanly in the background
   useEffect(() => {
     if (onboardingCloneHandledRef.current) return;
@@ -996,17 +1182,23 @@ export const StudioPage: React.FC = () => {
             type="button"
             data-wonder-target="library-btn"
             onClick={() => {
-              setLibraryDefaultTab(savingVoices.length > 0 ? 'voices' : undefined);
+              setLibraryDefaultTab(
+                savingVisuals.length > 0
+                  ? 'creations'
+                  : savingVoices.length > 0
+                    ? 'voices'
+                    : undefined
+              );
               setLibraryOpen(true);
             }}
             aria-label="Open Library"
             className={`inline-flex items-center justify-center gap-1.5 rounded-full border border-line-strong hover:border-ink text-xs sm:text-[13px] font-medium text-ink bg-white transition-colors shrink-0 ${
-              savingVoices.length > 0
+              savingVoices.length > 0 || savingVisuals.length > 0
                 ? 'px-2.5 sm:px-3.5 py-1.5'
                 : 'w-8 h-8 sm:w-auto sm:h-auto sm:px-3.5 sm:py-1.5'
             }`}
           >
-            {savingVoices.length > 0 ? (
+            {savingVoices.length > 0 || savingVisuals.length > 0 ? (
               <>
                 <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink shrink-0" />
                 <span className="text-[11px] sm:text-[13px]">Saving…</span>
@@ -1434,6 +1626,7 @@ export const StudioPage: React.FC = () => {
             onVisualRendered={(render) =>
               setVisualRenders((prev) => [render, ...prev])
             }
+            onStartBackgroundVisual={startBackgroundVisualRender}
             onOpenInCreate={() => setEngine('create')}
             onSpendTokens={consumeTokens}
           />
@@ -1809,6 +2002,7 @@ export const StudioPage: React.FC = () => {
         }}
         voices={voices.filter((v) => v.isCustom)}
         savingVoices={savingVoices}
+        savingVisuals={savingVisuals}
         defaultTab={libraryDefaultTab}
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={setSelectedVoiceId}

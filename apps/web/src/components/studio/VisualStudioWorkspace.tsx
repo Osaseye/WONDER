@@ -51,14 +51,38 @@ const BODY_ANGLE_SLOTS: AngleSlotSpec[] = [
   { id: 'closeup', label: 'Face Close-Up', tip: 'Sharp close-up portrait for crisp facial detail' },
 ];
 
+export interface BackgroundVisualRequest {
+  scope: VisualTransferScope;
+  resolution: '1080p' | '4K';
+  cost: number;
+  title: string;
+  sourceAssetId: string | null;
+  sourceUploadPromise: Promise<string | null> | null;
+  extraAngleAssetIds: string[];
+  extraAngleUploadPromises: Array<Promise<string | null>>;
+  drivingAssetId: string | null;
+  drivingUploadPromise: Promise<string | null> | null;
+  sourcePreviewUrl: string;
+  localDrivingVideoUrl: string | null;
+  sourceImageName: string;
+  extraReferenceImageNames: string[];
+  drivingVideoName: string;
+  identityPreservation: number;
+  transferStrength: number;
+  lipSyncLock: boolean;
+  temporalConsistency: boolean;
+}
+
 interface VisualStudioWorkspaceProps {
   onVisualRendered?: (render: VisualRender) => void;
+  onStartBackgroundVisual?: (request: BackgroundVisualRequest) => boolean;
   onOpenInCreate?: () => void;
   onSpendTokens?: (cost: number, actionLabel: string) => boolean;
 }
 
 export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   onVisualRendered,
+  onStartBackgroundVisual,
   onOpenInCreate,
   onSpendTokens,
 }) => {
@@ -185,6 +209,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const sourceUploadPromiseRef = useRef<Promise<string | null> | null>(null);
   const drivingUploadPromiseRef = useRef<Promise<string | null> | null>(null);
+  const angleUploadPromisesRef = useRef<Record<string, Promise<string | null>>>({});
 
   // Backup HTTP polling alongside Supabase Realtime WebSocket so GPU renders never stall on dropped WS frames
   useEffect(() => {
@@ -288,14 +313,16 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     }));
     e.target.value = '';
 
-    uploadFileToR2(file, { kind: 'image', originStudio: 'visual' })
+    const anglePromise = uploadFileToR2(file, { kind: 'image', originStudio: 'visual' })
       .then((asset) => {
         setAngleUploads((prev) => ({
           ...prev,
           [slotId]: { name: file.name, preview, assetId: asset.id },
         }));
+        return asset.id;
       })
-      .catch(() => {});
+      .catch(() => null);
+    angleUploadPromisesRef.current[slotId] = anglePromise;
   };
 
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -318,6 +345,43 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   };
 
   const handleGenerateVideo = async () => {
+    setControlsOpen(false);
+
+    if (onStartBackgroundVisual) {
+      const extraIds = angleSlots
+        .map((s) => angleUploads[s.id]?.assetId)
+        .filter((id): id is string => Boolean(id));
+      const pendingAnglePromises = angleSlots
+        .filter((s) => Boolean(angleUploads[s.id]) && !angleUploads[s.id]?.assetId)
+        .map((s) => angleUploadPromisesRef.current[s.id])
+        .filter((p): p is Promise<string | null> => Boolean(p));
+
+      onStartBackgroundVisual({
+        scope,
+        resolution,
+        cost: visualCost,
+        title: `WONDER_${scope === 'body' ? 'FullBody' : 'Face'}_${resolution}`,
+        sourceAssetId,
+        sourceUploadPromise: sourceUploadPromiseRef.current,
+        extraAngleAssetIds: extraIds,
+        extraAngleUploadPromises: pendingAnglePromises,
+        drivingAssetId,
+        drivingUploadPromise: drivingUploadPromiseRef.current,
+        sourcePreviewUrl: activeSourcePreview,
+        localDrivingVideoUrl: videoUrl,
+        sourceImageName: activeSourceName,
+        extraReferenceImageNames: angleSlots
+          .map((s) => angleUploads[s.id]?.name)
+          .filter((n): n is string => Boolean(n)),
+        drivingVideoName: activeVideoName,
+        identityPreservation,
+        transferStrength,
+        lipSyncLock,
+        temporalConsistency,
+      });
+      return;
+    }
+
     if (
       onSpendTokens &&
       !onSpendTokens(
@@ -328,7 +392,6 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       return;
     }
 
-    setControlsOpen(false);
     setRendering(true);
     setOutputFile(null);
     setOutputPreviewOpen(false);
