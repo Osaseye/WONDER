@@ -580,6 +580,7 @@ class VisualEngine:
         frame_idx = 0
         swapped_frames = 0
         last_pct_sent = 35
+        loop_t0 = time.monotonic()
 
         try:
             while True:
@@ -606,16 +607,25 @@ class VisualEngine:
 
                 frame_idx += 1
                 if total_frames > 0:
-                    pct = 35 + int((frame_idx / total_frames) * 45)
-                    if pct >= last_pct_sent + 10 and pct <= 80:
+                    pct = 35 + int((frame_idx / total_frames) * 48)
+                    if pct >= last_pct_sent + 5 and pct <= 83:
                         last_pct_sent = pct
+                        elapsed_loop = max(0.2, time.monotonic() - loop_t0)
+                        fps_rate = frame_idx / elapsed_loop
+                        rem_frames = max(0, total_frames - frame_idx)
+                        rem_sec = int(max(6, (rem_frames / max(0.05, fps_rate)) + 8))
+                        eta_label = (
+                            f"~{rem_sec // 60}m {rem_sec % 60}s left"
+                            if rem_sec >= 60
+                            else f"~{rem_sec}s left"
+                        )
                         _notify_webhook(
                             webhook_url,
                             webhook_secret,
                             {
                                 "status": "processing",
                                 "progressPercent": pct,
-                                "stepMessage": f"Swapping face ({frame_idx}/{total_frames} frames)...",
+                                "stepMessage": f"Swapping face ({frame_idx}/{total_frames} frames · {eta_label})...",
                             },
                         )
         finally:

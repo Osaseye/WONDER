@@ -27,21 +27,17 @@ import {
   sanitizeDownloadFilename,
 } from '@/lib/downloadMedia';
 import { wonderApi, type JobRecord } from '@/services/api';
+import {
+  computeVisualEtaSec,
+  formatElapsedClock,
+  formatEtaShort,
+  type SavingVisualJob,
+} from '@/lib/visualEta';
 
 export interface SavingVoiceClone {
   tempId: string;
   name: string;
   accent: string;
-}
-
-export interface SavingVisualJob {
-  tempId: string;
-  jobId?: string;
-  title: string;
-  scope: 'face' | 'body';
-  resolution: '1080p' | '4K';
-  progressPercent: number;
-  stepMessage: string;
 }
 
 interface StudioLibraryDrawerProps {
@@ -143,6 +139,13 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const [deletingJobIds, setDeletingJobIds] = useState<Record<string, boolean>>({});
   const [deletingVoiceIds, setDeletingVoiceIds] = useState<Record<string, boolean>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (savingVisuals.length === 0) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [savingVisuals.length]);
 
   const fetchCreations = useCallback(async () => {
     setLoadingJobs(true);
@@ -442,35 +445,46 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-line border-y border-line">
-                  {visibleSavingVisuals.map((saving) => (
-                    <div key={saving.tempId} className="py-4 space-y-2.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink min-w-0">
-                              <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-                              <span className="truncate">{saving.title}</span>
-                            </span>
+                  {visibleSavingVisuals.map((saving) => {
+                    const elapsedSec = Math.max(0, Math.floor((nowMs - saving.startedAt) / 1000));
+                    const etaSec = computeVisualEtaSec(saving, nowMs);
+                    const etaText =
+                      etaSec <= 4 ? 'Almost done…' : `${formatEtaShort(etaSec)} left`;
+                    return (
+                      <div key={saving.tempId} className="py-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink min-w-0">
+                                <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                                <span className="truncate">{saving.title}</span>
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-ink-muted truncate">
+                              {saving.scope === 'body' ? 'Full-Body Transfer' : 'Face Transfer'} · {saving.resolution} · {saving.stepMessage}
+                            </div>
                           </div>
-                          <div className="font-mono text-[11px] text-ink-muted truncate">
-                            {saving.scope === 'body' ? 'Full-Body Transfer' : 'Face Transfer'} · {saving.resolution} · {saving.stepMessage}
-                          </div>
+
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0 tabular-nums">
+                            <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                            <span>Saving… {saving.progressPercent}%</span>
+                          </span>
                         </div>
 
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0 tabular-nums">
-                          <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
-                          <span>Saving… {saving.progressPercent}%</span>
-                        </span>
-                      </div>
+                        <div className="w-full h-1 rounded-full bg-line overflow-hidden">
+                          <div
+                            className="h-full bg-ink rounded-full transition-all duration-500"
+                            style={{ width: `${Math.max(8, Math.min(100, saving.progressPercent))}%` }}
+                          />
+                        </div>
 
-                      <div className="w-full h-1 rounded-full bg-line overflow-hidden">
-                        <div
-                          className="h-full bg-ink rounded-full transition-all duration-500"
-                          style={{ width: `${Math.max(8, Math.min(100, saving.progressPercent))}%` }}
-                        />
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-ink-secondary tabular-nums">
+                          <span className="font-semibold text-ink">{etaText}</span>
+                          <span className="text-ink-muted">{formatElapsedClock(elapsedSec)} elapsed</span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {filteredJobs.map((job) => {
                     const outUrl = job.output_url ?? job.outputUrl ?? null;
                     const createdRaw = job.created_at ?? job.createdAt;

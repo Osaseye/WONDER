@@ -56,6 +56,7 @@ export interface BackgroundVisualRequest {
   resolution: '1080p' | '4K';
   cost: number;
   title: string;
+  drivingDurationSec: number;
   sourceAssetId: string | null;
   sourceUploadPromise: Promise<string | null> | null;
   extraAngleAssetIds: string[];
@@ -104,6 +105,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   // Driving video
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoName, setVideoName] = useState<string>('Original_Talking_Video.mp4');
+  const [drivingDurationSec, setDrivingDurationSec] = useState<number>(10);
   const [drivingAssetId, setDrivingAssetId] = useState<string | null>(null);
 
   // Controls, Extra Angles & Walkthrough Guide
@@ -328,11 +330,23 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setVideoUrl(URL.createObjectURL(file));
+    const objUrl = URL.createObjectURL(file);
+    setVideoUrl(objUrl);
     setVideoName(file.name);
     setDrivingAssetId(null);
     setOutputFile(null);
     setOutputPreviewOpen(false);
+
+    // Probe real video duration for accurate ETA countdown in Library
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.src = objUrl;
+    probe.onloadedmetadata = () => {
+      if (Number.isFinite(probe.duration) && probe.duration > 0.5) {
+        setDrivingDurationSec(Math.min(180, Math.round(probe.duration)));
+      }
+      probe.src = '';
+    };
 
     const p = uploadFileToR2(file, { kind: 'video', originStudio: 'visual' })
       .then((asset) => {
@@ -361,6 +375,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         resolution,
         cost: visualCost,
         title: `WONDER_${scope === 'body' ? 'FullBody' : 'Face'}_${resolution}`,
+        drivingDurationSec,
         sourceAssetId,
         sourceUploadPromise: sourceUploadPromiseRef.current,
         extraAngleAssetIds: extraIds,

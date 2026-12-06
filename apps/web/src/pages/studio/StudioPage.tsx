@@ -23,9 +23,13 @@ import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import {
   StudioLibraryDrawer,
-  type SavingVisualJob,
   type SavingVoiceClone,
 } from '@/components/studio/StudioLibraryDrawer';
+import {
+  computeVisualEtaSec,
+  formatEtaShort,
+  type SavingVisualJob,
+} from '@/lib/visualEta';
 import { StudioTransportDock } from '@/components/studio/StudioTransportDock';
 import { StudioAssistant } from '@/components/studio/StudioAssistant';
 import {
@@ -161,6 +165,13 @@ export const StudioPage: React.FC = () => {
   );
   const [savingVoices, setSavingVoices] = useState<SavingVoiceClone[]>([]);
   const [savingVisuals, setSavingVisuals] = useState<SavingVisualJob[]>([]);
+  const [headerClockMs, setHeaderClockMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (savingVisuals.length === 0) return;
+    const id = window.setInterval(() => setHeaderClockMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [savingVisuals.length]);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(voices[0]?.id ?? 'tunde-ng');
   const [speed, setSpeed] = useState(initialControlPreset.speed);
   const [stability, setStability] = useState(initialControlPreset.stability);
@@ -741,6 +752,17 @@ export const StudioPage: React.FC = () => {
       }
 
       const tempId = `saving-visual-${Date.now()}`;
+      const startedAt = Date.now();
+      const safeDur = Math.max(3, Math.min(180, req.drivingDurationSec || 10));
+      const secPerVideoSec =
+        req.resolution === '4K'
+          ? req.scope === 'body'
+            ? 7.5
+            : 5.5
+          : req.scope === 'body'
+            ? 5.0
+            : 3.4;
+      const estimatedTotalSec = Math.max(35, Math.min(360, Math.round(28 + safeDur * secPerVideoSec)));
       const updateSaving = (patch: Partial<SavingVisualJob>) => {
         setSavingVisuals((prev) =>
           prev.map((item) => (item.tempId === tempId ? { ...item, ...patch } : item))
@@ -755,12 +777,14 @@ export const StudioPage: React.FC = () => {
           resolution: req.resolution,
           progressPercent: 10,
           stepMessage: 'Preparing source photo & driving video…',
+          startedAt,
+          estimatedTotalSec,
         },
         ...prev,
       ]);
 
       toast('Generating video in Library…', {
-        description: `${req.title} is processing in the background — you can keep creating right away.`,
+        description: `${req.title} (~${formatEtaShort(estimatedTotalSec).replace(/^~/, '')} est.) — keep creating while it renders.`,
       });
 
       void (async () => {
@@ -1201,7 +1225,18 @@ export const StudioPage: React.FC = () => {
             {savingVoices.length > 0 || savingVisuals.length > 0 ? (
               <>
                 <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink shrink-0" />
-                <span className="text-[11px] sm:text-[13px]">Saving…</span>
+                <span className="text-[11px] sm:text-[13px] tabular-nums">
+                  {savingVisuals.length > 0 ? (
+                    <>
+                      <span>Saving</span>
+                      <span className="hidden sm:inline font-mono text-[11.5px] text-ink-secondary ml-1">
+                        · {formatEtaShort(computeVisualEtaSec(savingVisuals[0], headerClockMs))}
+                      </span>
+                    </>
+                  ) : (
+                    'Saving…'
+                  )}
+                </span>
               </>
             ) : (
               <>
