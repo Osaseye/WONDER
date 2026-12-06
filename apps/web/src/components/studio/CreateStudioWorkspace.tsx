@@ -1874,27 +1874,40 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     }
   };
 
-  // Viewport-adaptive monitor & stage proportions so nothing cuts off on compact laptops (e.g. 1366x700)
+  // Viewport-adaptive monitor & stage proportions so nothing cuts off on mobile (320x640, 360x740) or compact laptops (1366x700)
+  const isShortMobile = isMobile && viewportH < 690;
   const isCompactH = !isMobile && viewportH < 770;
   const isUltraCompactH = !isMobile && viewportH < 675;
 
-  const editingMonitorClass = isUltraCompactH
-    ? aspect === '9:16'
-      ? 'h-[134px] aspect-[9/16]'
-      : aspect === '1:1'
-        ? 'h-[130px] aspect-square'
-        : 'h-[128px] aspect-[16/9]'
-    : isCompactH
+  const editingMonitorClass = isMobile
+    ? isShortMobile
       ? aspect === '9:16'
-        ? 'h-[162px] aspect-[9/16]'
+        ? 'h-[118px] aspect-[9/16]'
         : aspect === '1:1'
-          ? 'h-[156px] aspect-square'
-          : 'h-[150px] aspect-[16/9]'
+          ? 'h-[116px] aspect-square'
+          : 'h-[114px] max-w-full aspect-[16/9]'
       : aspect === '9:16'
-        ? 'h-[204px] sm:h-[202px] aspect-[9/16]'
+        ? 'h-[144px] aspect-[9/16]'
         : aspect === '1:1'
-          ? 'h-[194px] sm:h-[196px] aspect-square'
-          : 'w-full max-w-[380px] sm:w-auto sm:h-[188px] sm:max-w-full aspect-[16/9]';
+          ? 'h-[140px] aspect-square'
+          : 'h-[138px] max-w-full aspect-[16/9]'
+    : isUltraCompactH
+      ? aspect === '9:16'
+        ? 'h-[134px] aspect-[9/16]'
+        : aspect === '1:1'
+          ? 'h-[130px] aspect-square'
+          : 'h-[128px] aspect-[16/9]'
+      : isCompactH
+        ? aspect === '9:16'
+          ? 'h-[162px] aspect-[9/16]'
+          : aspect === '1:1'
+            ? 'h-[156px] aspect-square'
+            : 'h-[150px] aspect-[16/9]'
+        : aspect === '9:16'
+          ? 'h-[202px] aspect-[9/16]'
+          : aspect === '1:1'
+            ? 'h-[196px] aspect-square'
+            : 'h-[188px] max-w-full aspect-[16/9]';
 
   const playbackMonitorClass =
     aspect === '9:16'
@@ -1906,14 +1919,22 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const hasV2 = overlayFrames.length > 0;
   const hasA2 = audioSlices2.length > 0;
   const extraLanes = (hasV2 ? 1 : 0) + (hasA2 ? 1 : 0);
-  const compactScale = isUltraCompactH ? 0.75 : isCompactH ? 0.85 : 1;
+  const compactScale = isMobile
+    ? isShortMobile
+      ? 0.72
+      : 0.82
+    : isUltraCompactH
+      ? 0.75
+      : isCompactH
+        ? 0.85
+        : 1;
 
   const baseStageHeightPx = isMobile
     ? extraLanes === 0
-      ? 262
+      ? 244
       : extraLanes === 1
-        ? 286
-        : 310
+        ? 264
+        : 282
     : extraLanes === 0
       ? 224
       : extraLanes === 1
@@ -1922,13 +1943,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const stageHeightPx = Math.round(baseStageHeightPx * compactScale);
 
   const v1Height = Math.round(
-    (hasV2 ? (isMobile ? 74 : 66) : isMobile ? 124 : 98) * compactScale
+    (hasV2 ? (isMobile ? 70 : 66) : isMobile ? 114 : 98) * compactScale
   );
-  const v2Height = Math.round((isMobile ? 62 : 56) * compactScale);
+  const v2Height = Math.round((isMobile ? 58 : 56) * compactScale);
   const a1Height = Math.round(
-    (hasA2 ? (isMobile ? 50 : 48) : isMobile ? 80 : 62) * compactScale
+    (hasA2 ? (isMobile ? 48 : 48) : isMobile ? 74 : 62) * compactScale
   );
-  const a2Height = Math.round((isMobile ? 46 : 44) * compactScale);
+  const a2Height = Math.round((isMobile ? 44 : 44) * compactScale);
 
   const v1Top = hasV2 ? '20%' : hasA2 ? '25%' : '32%';
   const v2Top = hasA2 ? '45%' : '54%';
@@ -2045,7 +2066,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
   return (
     <div
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar gap-2 pb-1"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar gap-1 sm:gap-2 pb-0.5 sm:pb-1"
       onClick={() => {
         if (contextMenu) setContextMenu(null);
       }}
@@ -2262,29 +2283,46 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       ) : (
         /* EDITING MODE: Top Bar -> Monitor -> Transport/Track Strip -> Concave 3D Stage -> 8-Slot Bottom Bar */
         <>
-          {/* 1. Single-Line Top Bar (Zero Horizontal Cutoff down to 320px) */}
-          <div className="flex items-center justify-between gap-1 pb-1.5 border-b border-line shrink-0 overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-              {(['16:9', '9:16', '1:1'] as const).map((ratio) => (
-                <button
-                  key={ratio}
-                  type="button"
-                  onClick={() => setAspect(ratio)}
-                  className={`px-1.5 sm:px-2.5 py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-medium border whitespace-nowrap transition-colors ${
-                    aspect === ratio
-                      ? 'bg-ink text-white border-ink'
-                      : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
-                  }`}
-                >
-                  {ratio}
-                </button>
-              ))}
+          {/* 1. Wrap-Safe Top Bar (100% visible with zero horizontal scroll down to 320px) */}
+          <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-1 pb-1 sm:pb-1.5 border-b border-line shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Mobile (<640px): single 1-tap aspect cycle pill so Mix & Export fit on 1 line at 320px/360px */}
+              <button
+                type="button"
+                onClick={() =>
+                  setAspect((cur) =>
+                    cur === '16:9' ? '9:16' : cur === '9:16' ? '1:1' : '16:9'
+                  )
+                }
+                title="Cycle aspect ratio (16:9 · 9:16 · 1:1)"
+                className="sm:hidden px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-ink text-white border border-ink whitespace-nowrap transition-colors"
+              >
+                {aspect}
+              </button>
+
+              {/* Desktop (sm+): full 3-pill aspect switcher */}
+              <div className="hidden sm:flex items-center gap-1">
+                {(['16:9', '9:16', '1:1'] as const).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    onClick={() => setAspect(ratio)}
+                    className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-medium border whitespace-nowrap transition-colors ${
+                      aspect === ratio
+                        ? 'bg-ink text-white border-ink'
+                        : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
+                    }`}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
 
               <button
                 type="button"
                 onClick={() => setResolution((r) => (r === '1080p' ? '4K' : '1080p'))}
                 title="Toggle export resolution"
-                className="px-1.5 sm:px-2.5 py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border border-line-strong hover:border-ink bg-white text-ink whitespace-nowrap transition-colors"
+                className="px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border border-line-strong hover:border-ink bg-white text-ink whitespace-nowrap transition-colors"
               >
                 {resolution}
               </button>
@@ -2298,7 +2336,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   setMediaTab('visual');
                   setMediaOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <Plus weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Video</span>
@@ -2311,7 +2349,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   setMediaTab('voice');
                   setMediaOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <Waveform weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Audio</span>
@@ -2322,10 +2360,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={() => setMixOpen(true)}
                 aria-label="Audio mix and auto-ducking"
                 title="Audio Mix & Auto-Duck"
-                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <SpeakerHigh weight="bold" className="w-3 h-3 shrink-0" />
-                <span className="hidden sm:inline">Mix</span>
+                <span>Mix</span>
               </button>
 
               <button
@@ -2333,9 +2371,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 data-wonder-target="create-export-btn"
                 disabled={exporting || syncing}
                 onClick={handleExport}
-                className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors tactile-press"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-0.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors tactile-press"
               >
-                <DownloadSimple weight="bold" className="w-3.5 h-3.5 shrink-0" />
+                <DownloadSimple weight="bold" className="w-3 sm:w-3.5 h-3 sm:h-3.5 shrink-0" />
                 <span>
                   {exporting ? 'Exporting…' : `Export · ${exportCost}t`}
                 </span>
@@ -2368,8 +2406,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           </div>
 
           {/* 3. Playback + Undo + Track Selector + V2 Mode / Burn CC Pills + Timecode Strip */}
-          <div className="flex items-center justify-between gap-1.5 px-0.5 shrink-0 overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-0.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -2378,9 +2416,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 }}
                 aria-label="Restart"
                 title="Restart (00:00)"
-                className="w-7 h-7 rounded-full border border-line-strong hover:border-ink text-ink flex items-center justify-center shrink-0 transition-colors"
+                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink text-ink flex items-center justify-center shrink-0 transition-colors"
               >
-                <Rewind weight="fill" className="w-3 h-3" />
+                <Rewind weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
               </button>
 
               <button
@@ -2389,9 +2427,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={handleUndo}
                 aria-label="Undo (Ctrl+Z)"
                 title="Undo (Ctrl+Z)"
-                className="w-7 h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
+                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
               >
-                <ArrowCounterClockwise weight="bold" className="w-3 h-3" />
+                <ArrowCounterClockwise weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
               </button>
 
               <button
@@ -2404,24 +2442,24 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 }}
                 aria-label="Play synchronized preview (Spacebar)"
                 title="Play (Spacebar)"
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[11px] font-semibold shrink-0 transition-colors tactile-press"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[10.5px] sm:text-[11px] font-semibold shrink-0 transition-colors tactile-press"
               >
-                <Play weight="fill" className="w-3 h-3" />
+                <Play weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                 <span>Play</span>
               </button>
 
-              <div className="flex items-center gap-1 ml-0.5">
+              <div className="flex flex-wrap items-center gap-0.5 sm:gap-1">
                 {frames.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setActiveTrack('video')}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'video'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
                     }`}
                   >
-                    <FilmStrip weight="bold" className="w-3 h-3" />
+                    <FilmStrip weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                     <span>V1</span>
                   </button>
                 )}
@@ -2430,7 +2468,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('video2')}
-                    className={`px-2 py-0.5 rounded-full font-mono text-[10px] whitespace-nowrap transition-colors ${
+                    className={`px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'video2'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -2447,9 +2485,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       setV2LayoutMode((prev) => (prev === 'cutaway' ? 'pip' : 'cutaway'))
                     }
                     title="Switch V2 overlay between full-frame Cutaway B-roll and corner Picture-in-Picture"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-line-strong hover:border-ink bg-white font-mono text-[10px] font-semibold text-ink whitespace-nowrap transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border border-line-strong hover:border-ink bg-white font-mono text-[9.5px] sm:text-[10px] font-semibold text-ink whitespace-nowrap transition-colors"
                   >
-                    <PictureInPicture weight="bold" className="w-3 h-3" />
+                    <PictureInPicture weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                     <span>{v2LayoutMode === 'cutaway' ? 'V2: Cutaway' : 'V2: PiP'}</span>
                   </button>
                 )}
@@ -2458,13 +2496,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('audio')}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'audio'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
                     }`}
                   >
-                    <Waveform weight="bold" className="w-3 h-3" />
+                    <Waveform weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                     <span>A1</span>
                   </button>
                 )}
@@ -2473,7 +2511,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('audio2')}
-                    className={`px-2 py-0.5 rounded-full font-mono text-[10px] whitespace-nowrap transition-colors ${
+                    className={`px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'audio2'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -2488,7 +2526,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     type="button"
                     onClick={() => setBurnCaptions((prev) => !prev)}
                     title="Toggle burning editorial captions into exported MP4"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] font-semibold border whitespace-nowrap transition-colors ${
                       burnCaptions
                         ? 'bg-ink text-white border-ink'
                         : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
@@ -2500,7 +2538,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 font-mono text-[10.5px] sm:text-[11px] text-ink shrink-0">
+            <div className="flex items-center gap-1 font-mono text-[10px] sm:text-[11px] text-ink shrink-0 ml-auto">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: activeSegmentObj?.color ?? CLIP_COLORS[0] }}
@@ -2531,7 +2569,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           )}
 
           {/* 4. MIDDLE CONCAVE 3D CYLINDRICAL VIDEO & AUDIO STAGE */}
-          <div className="flex-1 min-h-[168px] flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-[132px] sm:min-h-[168px] flex items-center justify-center overflow-hidden">
             <div
               style={{ height: `${stageHeightPx}px` }}
               className="relative w-full overflow-hidden"
@@ -2879,17 +2917,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* 5. BALANCED 8-ACTION BOTTOM BAR (2x4 Grid on Mobile, Single Centered Row on Desktop) */}
-          <div className="pt-1.5 sm:pt-2 border-t border-line shrink-0">
+          {/* 5. BALANCED 8-ACTION BOTTOM BAR (Compact 2x4 Grid on Mobile, Single Centered Row on Desktop) */}
+          <div className="pt-1 sm:pt-2 border-t border-line shrink-0">
             <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-1 sm:gap-2">
               <button
                 type="button"
                 data-wonder-target="create-split-btn"
                 onClick={() => splitAt(activeTrack, activeIndex)}
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed text-ink transition-colors"
               >
-                <Scissors weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <Scissors weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Split
                 </span>
               </button>
@@ -2898,10 +2936,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 type="button"
                 disabled={!activeSegmentObj}
                 onClick={() => openTrimForSegment(activeTrack, activeSegmentId)}
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
               >
-                <SlidersHorizontal weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <SlidersHorizontal weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Trim
                 </span>
               </button>
@@ -2913,10 +2951,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={() =>
                   activeSegmentId && moveSegment(activeTrack, activeSegmentId, -1)
                 }
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
               >
-                <ArrowLeft weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <ArrowLeft weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Move ←
                 </span>
               </button>
@@ -2927,10 +2965,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={() =>
                   activeSegmentId && moveSegment(activeTrack, activeSegmentId, 1)
                 }
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
               >
-                <ArrowRight weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <ArrowRight weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Move →
                 </span>
               </button>
@@ -2942,10 +2980,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={() =>
                   activeSegmentId && mergeSegment(activeTrack, activeSegmentId)
                 }
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
               >
-                <ArrowsInLineHorizontal weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <ArrowsInLineHorizontal weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Merge
                 </span>
               </button>
@@ -2960,14 +2998,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     setCaptionsSheetOpen(true);
                   }
                 }}
-                className={`flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl transition-colors ${
                   captions.length > 0
                     ? 'bg-canvas-recessed text-ink border border-line-strong'
                     : 'hover:bg-canvas-recessed text-ink'
                 }`}
               >
-                <ClosedCaptioning weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <ClosedCaptioning weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   {captioning
                     ? 'Captions…'
                     : captions.length > 0
@@ -2980,10 +3018,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 type="button"
                 data-wonder-target="create-delete-btn"
                 onClick={() => deleteSliceOrClip(activeTrack, activeIndex, false)}
-                className="flex flex-col items-center justify-center gap-1 px-2 py-2 rounded-xl hover:bg-canvas-recessed text-ink transition-colors"
+                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed text-ink transition-colors"
               >
-                <Trash weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <Trash weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   Delete
                 </span>
               </button>
@@ -2993,14 +3031,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 data-wonder-target="create-ai-btn"
                 disabled={syncing || exporting}
                 onClick={handleAiMouthSync}
-                className={`flex flex-col items-center justify-center gap-1 px-2.5 py-2 rounded-xl transition-colors tactile-press ${
+                className={`flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2.5 sm:py-2 rounded-xl transition-colors tactile-press ${
                   mouthSynced
                     ? 'bg-canvas-recessed text-ink border border-ink'
                     : 'bg-ink hover:bg-accent-hover text-white'
                 }`}
               >
-                <MagicWand weight="bold" className="w-4 h-4" />
-                <span className="text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                <MagicWand weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
                   {syncing
                     ? 'Syncing…'
                     : mouthSynced
