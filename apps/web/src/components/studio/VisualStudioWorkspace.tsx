@@ -370,7 +370,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         .map((s) => angleUploadPromisesRef.current[s.id])
         .filter((p): p is Promise<string | null> => Boolean(p));
 
-      onStartBackgroundVisual({
+      const started = onStartBackgroundVisual({
         scope,
         resolution,
         cost: visualCost,
@@ -394,6 +394,28 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         lipSyncLock,
         temporalConsistency,
       });
+
+      if (started) {
+        // Clear uploaded media immediately so users cannot accidentally submit the same job twice
+        setHasCustomSource(false);
+        setSourcePreview(scope === 'body' ? visualSourceBody : visualSourceFace);
+        setSourceName(scope === 'body' ? 'Source_Body_Full.jpg' : 'Source_Face_Front.jpg');
+        setSourceAssetId(null);
+        setAngleUploads({});
+        setVideoUrl(null);
+        setVideoName(scope === 'body' ? 'Driving_Body_Full.mp4' : 'Driving_Face_Talking.mp4');
+        setDrivingAssetId(null);
+        setDrivingDurationSec(10);
+        setOutputFile(null);
+        setOutputVideoUrl(null);
+        setOutputPreviewOpen(false);
+        sourceUploadPromiseRef.current = null;
+        drivingUploadPromiseRef.current = null;
+        angleUploadPromisesRef.current = {};
+        if (sourceInputRef.current) sourceInputRef.current.value = '';
+        if (angleInputRef.current) angleInputRef.current.value = '';
+        if (videoInputRef.current) videoInputRef.current.value = '';
+      }
       return;
     }
 
@@ -723,7 +745,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               type="button"
               data-wonder-target="visual-face-input"
               onClick={() => sourceInputRef.current?.click()}
-              className={`group relative w-full aspect-[16/10] rounded-2xl border bg-white overflow-hidden transition-all flex items-center justify-center ${
+              className={`group relative w-full h-[230px] sm:h-[280px] rounded-2xl border bg-canvas-recessed overflow-hidden transition-all flex items-center justify-center ${
                 tourStep === 1
                   ? 'border-ink ring-2 ring-ink/15 shadow-studio'
                   : 'border-line hover:border-ink'
@@ -736,7 +758,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                     ? 'Source full-body front photo'
                     : 'Source front-facing portrait'
                 }
-                className="w-full h-full object-cover object-center"
+                className={`w-full h-full ${
+                  hasCustomSource ? 'object-contain' : 'object-cover object-center'
+                }`}
               />
               <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute inset-x-0 bottom-3 flex justify-center pointer-events-none">
                 <span className="px-3 py-1 rounded-full bg-white/95 backdrop-blur-md border border-black/[0.08] text-xs font-medium text-ink shadow-sm">
@@ -815,7 +839,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             </div>
 
             <div
-              className={`relative w-full aspect-[16/10] rounded-2xl border bg-canvas-recessed overflow-hidden transition-all ${
+              className={`relative w-full h-[230px] sm:h-[280px] rounded-2xl border bg-canvas-recessed overflow-hidden transition-all flex items-center justify-center ${
                 tourStep === 2
                   ? 'border-ink ring-2 ring-ink/15 shadow-studio'
                   : 'border-line hover:border-ink'
@@ -826,7 +850,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   src={videoUrl}
                   controls
                   playsInline
-                  className="w-full h-full object-cover object-top"
+                  className="w-full h-full object-contain bg-black"
                 />
               ) : (
                 <button

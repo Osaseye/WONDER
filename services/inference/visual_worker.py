@@ -83,7 +83,14 @@ visual_image = (
     )
     .env(
         {
-            "LD_LIBRARY_PATH": "/usr/local/cuda/lib64:/usr/local/cuda/extras/CUPTI/lib64:/usr/lib/x86_64-linux-gnu",
+            "LD_LIBRARY_PATH": (
+                "/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:"
+                "/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:"
+                "/usr/local/lib/python3.11/site-packages/nvidia/curand/lib:"
+                "/usr/local/lib/python3.11/site-packages/nvidia/cufft/lib:"
+                "/usr/local/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:"
+                "/usr/local/cuda/lib64:/usr/local/cuda/extras/CUPTI/lib64:/usr/lib/x86_64-linux-gnu"
+            ),
         }
     )
 )
@@ -306,6 +313,12 @@ class VisualEngine:
         import insightface
         import onnxruntime as ort
         from insightface.app import FaceAnalysis
+
+        if hasattr(ort, "preload_dlls"):
+            try:
+                ort.preload_dlls(cuda=True, cudnn=True)
+            except Exception as preload_exc:
+                print(f"[WONDER VisualEngine] ORT preload_dlls note: {preload_exc}")
 
         fs_root = Path(FACESWAP_DIR)
         fs_root.mkdir(parents=True, exist_ok=True)
