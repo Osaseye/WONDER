@@ -2052,40 +2052,27 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     }
   };
 
-  // Viewport-adaptive monitor & stage proportions so nothing cuts off on mobile (320x640, 360x740) or compact laptops (1366x700)
-  const isShortMobile = isMobile && viewportH < 690;
+  // Viewport-adaptive monitor & stage proportions so nothing cuts off on compact laptops (e.g. 125%-150% DPI scaling)
   const isCompactH = !isMobile && viewportH < 770;
   const isUltraCompactH = !isMobile && viewportH < 675;
 
-  const editingMonitorClass = isMobile
-    ? isShortMobile
+  const editingMonitorClass = isUltraCompactH
+    ? aspect === '9:16'
+      ? 'h-[138px] aspect-[9/16]'
+      : aspect === '1:1'
+        ? 'h-[134px] aspect-square'
+        : 'h-[132px] aspect-[16/9]'
+    : isCompactH
       ? aspect === '9:16'
-        ? 'h-[118px] aspect-[9/16]'
+        ? 'h-[168px] aspect-[9/16]'
         : aspect === '1:1'
-          ? 'h-[116px] aspect-square'
-          : 'h-[114px] max-w-full aspect-[16/9]'
+          ? 'h-[162px] aspect-square'
+          : 'h-[156px] aspect-[16/9]'
       : aspect === '9:16'
-        ? 'h-[144px] aspect-[9/16]'
+        ? 'h-[210px] sm:h-[206px] aspect-[9/16]'
         : aspect === '1:1'
-          ? 'h-[140px] aspect-square'
-          : 'h-[138px] max-w-full aspect-[16/9]'
-    : isUltraCompactH
-      ? aspect === '9:16'
-        ? 'h-[134px] aspect-[9/16]'
-        : aspect === '1:1'
-          ? 'h-[130px] aspect-square'
-          : 'h-[128px] aspect-[16/9]'
-      : isCompactH
-        ? aspect === '9:16'
-          ? 'h-[162px] aspect-[9/16]'
-          : aspect === '1:1'
-            ? 'h-[156px] aspect-square'
-            : 'h-[150px] aspect-[16/9]'
-        : aspect === '9:16'
-          ? 'h-[202px] aspect-[9/16]'
-          : aspect === '1:1'
-            ? 'h-[196px] aspect-square'
-            : 'h-[188px] max-w-full aspect-[16/9]';
+          ? 'h-[200px] sm:h-[200px] aspect-square'
+          : 'w-full max-w-[380px] sm:w-auto sm:h-[192px] sm:max-w-full aspect-[16/9]';
 
   const playbackMonitorClass =
     aspect === '9:16'
@@ -2097,37 +2084,29 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const hasV2 = overlayFrames.length > 0;
   const hasA2 = audioSlices2.length > 0;
   const extraLanes = (hasV2 ? 1 : 0) + (hasA2 ? 1 : 0);
-  const compactScale = isMobile
-    ? isShortMobile
-      ? 0.72
-      : 0.82
-    : isUltraCompactH
-      ? 0.75
-      : isCompactH
-        ? 0.85
-        : 1;
+  const compactScale = isUltraCompactH ? 0.76 : isCompactH ? 0.86 : 1;
 
   const baseStageHeightPx = isMobile
     ? extraLanes === 0
-      ? 244
+      ? 268
       : extraLanes === 1
-        ? 264
-        : 282
+        ? 292
+        : 316
     : extraLanes === 0
-      ? 224
+      ? 228
       : extraLanes === 1
-        ? 256
-        : 286;
+        ? 262
+        : 292;
   const stageHeightPx = Math.round(baseStageHeightPx * compactScale);
 
   const v1Height = Math.round(
-    (hasV2 ? (isMobile ? 70 : 66) : isMobile ? 114 : 98) * compactScale
+    (hasV2 ? (isMobile ? 76 : 68) : isMobile ? 128 : 102) * compactScale
   );
-  const v2Height = Math.round((isMobile ? 58 : 56) * compactScale);
+  const v2Height = Math.round((isMobile ? 64 : 58) * compactScale);
   const a1Height = Math.round(
-    (hasA2 ? (isMobile ? 48 : 48) : isMobile ? 74 : 62) * compactScale
+    (hasA2 ? (isMobile ? 52 : 50) : isMobile ? 84 : 64) * compactScale
   );
-  const a2Height = Math.round((isMobile ? 44 : 44) * compactScale);
+  const a2Height = Math.round((isMobile ? 48 : 46) * compactScale);
 
   // True Painter's Z-Order Spine: T1 Captions (Top) ↑ V2 Overlay ↑ V1 Main Spine ── A1 Dialogue ↓ A2 Music
   const hasT1 = captions.length > 0 && captionsVisible;
@@ -2394,7 +2373,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
   return (
     <div
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar gap-1 sm:gap-2 pb-0.5 sm:pb-1"
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar gap-2 pb-1"
       onClick={() => {
         if (contextMenu) setContextMenu(null);
       }}
@@ -2916,55 +2895,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 3B. DaVinci Cut-Page 6px Full-Sequence Macro Scrub Hairline */}
-          <div
-            role="slider"
-            aria-label="Timeline macro scrubber"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(totalDurationSec)}
-            aria-valuenow={Math.round(clampedTimeSec)}
-            tabIndex={0}
-            onPointerDown={(e) => {
-              setPlaying(false);
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-              setPlayheadSec(ratio * totalDurationSec);
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              if (e.buttons !== 1) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-              setPlayheadSec(ratio * totalDurationSec);
-            }}
-            className="relative h-2 w-full rounded-full bg-canvas-recessed border border-line overflow-hidden cursor-pointer shrink-0 select-none touch-none"
-          >
-            {v1Segments.map((seg) => {
-              const dur = Math.max(0.5, seg.trimOut - seg.trimIn);
-              const leftPct = (seg.timelineStartSec / Math.max(0.5, totalDurationSec)) * 100;
-              const widthPct = (dur / Math.max(0.5, totalDurationSec)) * 100;
-              return (
-                <span
-                  key={seg.segmentId}
-                  style={{
-                    left: `${leftPct}%`,
-                    width: `${Math.max(1.5, widthPct)}%`,
-                    backgroundColor: seg.color,
-                  }}
-                  className="absolute inset-y-0 opacity-25 border-r border-white"
-                />
-              );
-            })}
-            <span
-              style={{
-                left: `${Math.min(98, (clampedTimeSec / Math.max(0.5, totalDurationSec)) * 100)}%`,
-              }}
-              className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-ink"
-            />
-          </div>
-
           {/* 4. MIDDLE CONCAVE 3D CYLINDRICAL VIDEO & AUDIO STAGE */}
-          <div className="flex-1 min-h-[132px] sm:min-h-[168px] flex items-center justify-center overflow-hidden">
+          <div className="flex-1 min-h-[172px] flex items-center justify-center overflow-hidden">
             <div
               style={{ height: `${stageHeightPx}px` }}
               className="relative w-full overflow-hidden"
