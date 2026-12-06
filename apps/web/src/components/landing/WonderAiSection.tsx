@@ -44,7 +44,7 @@ const AI_STEPS: AiStep[] = [
     label: 'Guides Every Workflow',
     title: 'Walks with you from timeline edits to AI Mouth-Sync.',
     description:
-      'Move effortlessly between adding tracks, splitting clips, triggering LatentSync-1.5 Mouth-Sync, or exporting 1080p/4K renders with real-time spatial cues.',
+      'Move effortlessly between adding tracks, splitting clips, triggering AI Mouth-Sync, or exporting 1080p/4K renders with real-time spatial cues.',
     image: wonderAiSyncImg,
     alt: 'WONDER AI spatial cursor pointing directly at the AI Sync control at the bottom of Create Studio',
   },

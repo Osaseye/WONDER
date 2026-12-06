@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   CaretDown,
@@ -125,7 +125,10 @@ function dedupeCustomVoices(customList: StudioVoice[]): StudioVoice[] {
 }
 
 export const StudioPage: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
   const reduce = useReducedMotion();
+  const onboardingCloneHandledRef = useRef(false);
   const profile = useMemo(() => loadOnboardingProfile(), []);
   const initialPrefs = useMemo(() => loadStudioPreferences(), []);
   const initialControlPreset = useMemo(
@@ -161,6 +164,7 @@ export const StudioPage: React.FC = () => {
   const [controlAdvice, setControlAdvice] = useState<string | null>(null);
 
   // TTS state
+  const [ttsTitle, setTtsTitle] = useState('');
   const [script, setScript] = useState(SAMPLE_SCRIPTS[0].text);
   const [generating, setGenerating] = useState(false);
 
@@ -175,6 +179,7 @@ export const StudioPage: React.FC = () => {
   const wavRecorderRef = useRef<WavRecorderSession | null>(null);
 
   // Convert state
+  const [convertTitle, setConvertTitle] = useState('');
   const [convertFile, setConvertFile] = useState<string | null>(null);
   const [convertFileObj, setConvertFileObj] = useState<File | null>(null);
   const convertInputRef = useRef<HTMLInputElement | null>(null);
@@ -298,8 +303,13 @@ export const StudioPage: React.FC = () => {
     onTransactionInsert: handleRealtimeTransaction,
   });
 
-  const consumeTokens = (cost: number, actionLabel: string): boolean => {
-    if (tokenBalance < cost) {
+  const tokenBalanceRef = useRef(tokenBalance);
+  useEffect(() => {
+    tokenBalanceRef.current = tokenBalance;
+  }, [tokenBalance]);
+
+  const consumeTokens = useCallback((cost: number, actionLabel: string): boolean => {
+    if (tokenBalanceRef.current < cost) {
       setTokenShortfall({ required: cost, actionLabel });
       setTokensModalOpen(true);
       toast('Not enough tokens', {
@@ -320,9 +330,9 @@ export const StudioPage: React.FC = () => {
       ...prev.slice(0, 24),
     ]);
     return true;
-  };
+  }, []);
 
-  const refundLocalOptimistic = (cost: number, reason: string) => {
+  const refundLocalOptimistic = useCallback((cost: number, reason: string) => {
     setTokenBalance((prev) => prev + cost);
     setTokenTransactions((prev) => [
       {
@@ -334,7 +344,7 @@ export const StudioPage: React.FC = () => {
       },
       ...prev.slice(0, 24),
     ]);
-  };
+  }, []);
 
   const handleBuyPack = async (packId: string) => {
     const pack = WONDER_TOPUP_PACKS.find((p) => p.id === packId);
@@ -532,25 +542,28 @@ export const StudioPage: React.FC = () => {
     return () => window.clearInterval(id);
   }, [cloneRecording, stopMicRecording]);
 
-  const pollAudioJob = async (
-    jobId: string,
-    fallbackError: string
-  ): Promise<{ outputUrl: string | null; stepMessage: string | null }> => {
-    for (let attempt = 0; attempt < 90; attempt++) {
-      await new Promise((r) => window.setTimeout(r, 1000));
-      const polled = await wonderApi.getJob(jobId);
-      const outputUrl = polled.job.outputUrl ?? polled.job.output_url ?? null;
-      const stepMessage = polled.job.stepMessage ?? polled.job.step_message ?? null;
-      const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
-      if (polled.job.status === 'completed') {
-        return { outputUrl, stepMessage };
+  const pollAudioJob = useCallback(
+    async (
+      jobId: string,
+      fallbackError: string
+    ): Promise<{ outputUrl: string | null; stepMessage: string | null }> => {
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise((r) => window.setTimeout(r, 1000));
+        const polled = await wonderApi.getJob(jobId);
+        const outputUrl = polled.job.outputUrl ?? polled.job.output_url ?? null;
+        const stepMessage = polled.job.stepMessage ?? polled.job.step_message ?? null;
+        const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
+        if (polled.job.status === 'completed') {
+          return { outputUrl, stepMessage };
+        }
+        if (polled.job.status === 'failed') {
+          throw new Error(errorMsg || fallbackError);
+        }
       }
-      if (polled.job.status === 'failed') {
-        throw new Error(errorMsg || fallbackError);
-      }
-    }
-    throw new Error('GPU render is still warming up — check Creations in Library shortly.');
-  };
+      throw new Error('Still processing — check Creations in Library shortly.');
+    },
+    []
+  );
 
   const handleGenerateTts = async () => {
     const trimmed = script.trim();
@@ -572,6 +585,11 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
+    const customTitle = ttsTitle.trim();
+    const fallbackTitle =
+      trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master';
+    const resolvedTitle = customTitle || fallbackTitle;
+
     setOpenSheet('none');
     setGenerating(true);
 
@@ -584,6 +602,7 @@ export const StudioPage: React.FC = () => {
         stability,
         expressiveness,
         format,
+        title: customTitle || undefined,
       });
       jobDispatched = true;
       const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
@@ -591,13 +610,13 @@ export const StudioPage: React.FC = () => {
         'Voice synthesis failed'
       );
       if (!resolvedAudioUrl) {
-        throw new Error('No audio file URL returned by VoiceEngine.');
+        throw new Error('No audio file returned. Please try again.');
       }
 
       const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
       const newRender: StudioRender = {
-        id: `render-${Date.now()}`,
-        title: trimmed.split(/\s+/).slice(0, 3).join('_').replace(/[^\w]/g, '') || 'Voice_Master',
+        id: job.id,
+        title: resolvedTitle,
         voiceName: selectedVoice.name,
         mode: 'TTS',
         durationSec: duration,
@@ -613,19 +632,112 @@ export const StudioPage: React.FC = () => {
       setActiveRenderId(newRender.id);
       setDockVisible(true);
       setIsPlaying(true);
-      toast.success('Voice rendered on GPU', {
+      setTtsTitle('');
+      toast.success('Audio ready', {
         description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
       });
     } catch (err) {
       if (!jobDispatched) {
         refundLocalOptimistic(ttsTokenCost, 'Reverted failed Voice TTS request');
       }
-      const message = err instanceof Error ? err.message : 'Unable to reach VoiceEngine';
+      const message = err instanceof Error ? err.message : 'Unable to generate audio';
       toast.error('Voice synthesis failed', { description: message });
     } finally {
       setGenerating(false);
     }
   };
+
+  const startBackgroundVoiceClone = useCallback(
+    (name: string, accent: string, fileToSave: File): boolean => {
+      const cleanName = name.trim();
+      if (!cleanName) return false;
+
+      if (!consumeTokens(TOKEN_COSTS.voiceClone, `Voice Clone (${cleanName})`)) {
+        return false;
+      }
+
+      const tempId = `saving-${Date.now()}`;
+      setSavingVoices((prev) => [
+        { tempId, name: cleanName, accent },
+        ...prev.filter((item) => item.name.trim().toLowerCase() !== cleanName.toLowerCase()),
+      ]);
+      toast('Saving voice profile in Library…', {
+        description: `${cleanName} is being analyzed in the background — you can keep creating right away.`,
+      });
+
+      void (async () => {
+        let jobDispatched = false;
+        try {
+          const asset = await uploadFileToR2(fileToSave, {
+            kind: 'audio',
+            originStudio: 'voice',
+          });
+          const res = await wonderApi.requestVoiceClone({
+            name: cleanName,
+            accent,
+            referenceAssetId: asset.id,
+            consentConfirmed: true,
+          });
+          jobDispatched = true;
+          const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
+
+          const analysisLabel =
+            stepMessage && stepMessage.includes('Hz')
+              ? stepMessage.replace(/^Voice analyzed:\s*/i, '')
+              : 'Acoustic Clone Ready';
+
+          const newVoice: StudioVoice = {
+            id: res.voice?.id || `custom-${Date.now()}`,
+            name: cleanName,
+            accent,
+            style: analysisLabel,
+            isCustom: true,
+          };
+          setVoices((prev) => {
+            const presets = prev.filter((v) => !v.isCustom);
+            const nextCustom = dedupeCustomVoices([
+              newVoice,
+              ...prev.filter((v) => v.isCustom),
+            ]);
+            return [...nextCustom, ...presets];
+          });
+          setSelectedVoiceId(newVoice.id);
+          toast.success('Voice profile ready in Library', {
+            description: stepMessage || `${cleanName} is now active in Voice Studio.`,
+          });
+        } catch (err) {
+          if (!jobDispatched) {
+            refundLocalOptimistic(TOKEN_COSTS.voiceClone, 'Reverted failed Voice Clone request');
+          }
+          const message = err instanceof Error ? err.message : 'Unable to save voice clone';
+          toast.error('Voice cloning failed', { description: message });
+        } finally {
+          setSavingVoices((prev) => prev.filter((item) => item.tempId !== tempId));
+        }
+      })();
+
+      return true;
+    },
+    [consumeTokens, pollAudioJob, refundLocalOptimistic]
+  );
+
+  // Receive optional voice profile handoff from Onboarding Step 4 and save cleanly in the background
+  useEffect(() => {
+    if (onboardingCloneHandledRef.current) return;
+    const state = location.state as {
+      pendingVoiceClone?: { name: string; accent: string; file: File };
+    } | null;
+    const pending = state?.pendingVoiceClone;
+    if (!pending?.name || !pending?.file) return;
+
+    onboardingCloneHandledRef.current = true;
+    navigate('/studio', { replace: true, state: null });
+    const pendingAccent =
+      pending.accent || profile.languages?.[0] || 'Nigerian English';
+    Promise.resolve().then(() => {
+      startBackgroundVoiceClone(pending.name, pendingAccent, pending.file);
+    });
+  }, [location.state, navigate, profile.languages, startBackgroundVoiceClone]);
 
   const handleSaveClone = async () => {
     const name = cloneName.trim();
@@ -649,12 +761,10 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
-    if (!consumeTokens(TOKEN_COSTS.voiceClone, `Voice Clone (${name})`)) {
+    const accent = profile.languages?.[0] ?? 'Nigerian English';
+    if (!startBackgroundVoiceClone(name, accent, fileToSave)) {
       return;
     }
-
-    const accent = profile.languages?.[0] ?? 'Nigerian English';
-    const tempId = `saving-${Date.now()}`;
 
     // Immediately clear the Clone screen and return to TTS while saving in the background!
     setCloneName('');
@@ -663,65 +773,6 @@ export const StudioPage: React.FC = () => {
     setCloneFileObj(null);
     setCloneSeconds(0);
     setVoiceMode('tts');
-    setSavingVoices((prev) => [
-      { tempId, name, accent },
-      ...prev.filter((item) => item.name.trim().toLowerCase() !== name.toLowerCase()),
-    ]);
-    toast('Saving voice profile in Library…', {
-      description: `${name} is being analyzed in the background — you can keep creating right away.`,
-    });
-
-    const capturedFile = fileToSave;
-    void (async () => {
-      let jobDispatched = false;
-      try {
-        const asset = await uploadFileToR2(capturedFile, {
-          kind: 'audio',
-          originStudio: 'voice',
-        });
-        const res = await wonderApi.requestVoiceClone({
-          name,
-          accent,
-          referenceAssetId: asset.id,
-          consentConfirmed: true,
-        });
-        jobDispatched = true;
-        const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
-
-        const analysisLabel =
-          stepMessage && stepMessage.includes('Hz')
-            ? stepMessage.replace(/^Voice analyzed:\s*/i, '')
-            : 'Acoustic Clone Ready';
-
-        const newVoice: StudioVoice = {
-          id: res.voice?.id || `custom-${Date.now()}`,
-          name,
-          accent,
-          style: analysisLabel,
-          isCustom: true,
-        };
-        setVoices((prev) => {
-          const presets = prev.filter((v) => !v.isCustom);
-          const nextCustom = dedupeCustomVoices([
-            newVoice,
-            ...prev.filter((v) => v.isCustom),
-          ]);
-          return [...nextCustom, ...presets];
-        });
-        setSelectedVoiceId(newVoice.id);
-        toast.success('Voice profile ready in Library', {
-          description: stepMessage || `${name} is now active in Voice Studio.`,
-        });
-      } catch (err) {
-        if (!jobDispatched) {
-          refundLocalOptimistic(TOKEN_COSTS.voiceClone, 'Reverted failed Voice Clone request');
-        }
-        const message = err instanceof Error ? err.message : 'Unable to save voice clone';
-        toast.error('Voice cloning failed', { description: message });
-      } finally {
-        setSavingVoices((prev) => prev.filter((item) => item.tempId !== tempId));
-      }
-    })();
   };
 
   const handleConvertVoice = async () => {
@@ -743,6 +794,10 @@ export const StudioPage: React.FC = () => {
       return;
     }
 
+    const customTitle = convertTitle.trim();
+    const fallbackTitle = `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`;
+    const resolvedTitle = customTitle || fallbackTitle;
+
     setOpenSheet('none');
     setGenerating(true);
 
@@ -756,6 +811,7 @@ export const StudioPage: React.FC = () => {
         sourceAssetId: uploaded.id,
         targetVoiceId: selectedVoice.id,
         format,
+        title: customTitle || undefined,
       });
       jobDispatched = true;
       const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
@@ -763,12 +819,12 @@ export const StudioPage: React.FC = () => {
         'Voice conversion failed'
       );
       if (!resolvedAudioUrl) {
-        throw new Error('No audio file URL returned by VoiceEngine.');
+        throw new Error('No audio file returned. Please try again.');
       }
 
       const newRender: StudioRender = {
-        id: `convert-${Date.now()}`,
-        title: `${convertFile.replace(/\.[^.]+$/, '')}_${selectedVoice.name}`,
+        id: job.id,
+        title: resolvedTitle,
         voiceName: selectedVoice.name,
         mode: 'Convert',
         durationSec: 16,
@@ -783,7 +839,8 @@ export const StudioPage: React.FC = () => {
       setActiveRenderId(newRender.id);
       setDockVisible(true);
       setIsPlaying(true);
-      toast.success('Voice converted on GPU', {
+      setConvertTitle('');
+      toast.success('Voice converted', {
         description: `Transferred to ${selectedVoice.name} (${format}).`,
       });
     } catch (err) {
@@ -1053,7 +1110,16 @@ export const StudioPage: React.FC = () => {
 
             {/* MODE 1: TEXT-TO-SPEECH */}
             {voiceMode === 'tts' && (
-              <div className="flex-1 min-h-0 flex flex-col justify-between pt-6">
+              <div className="flex-1 min-h-0 flex flex-col justify-between pt-5">
+                <input
+                  type="text"
+                  value={ttsTitle}
+                  onChange={(e) => setTtsTitle(e.target.value)}
+                  maxLength={120}
+                  placeholder="Name this audio (optional)..."
+                  aria-label="Audio name"
+                  className="w-full pb-2.5 mb-3 bg-transparent border-b border-line focus:border-ink text-xs sm:text-sm font-mono font-semibold text-ink placeholder:text-ink-muted/60 focus:outline-none transition-colors shrink-0"
+                />
                 <textarea
                   data-wonder-target="script-canvas"
                   value={script}
@@ -1272,6 +1338,16 @@ export const StudioPage: React.FC = () => {
                 </div>
 
                 <input
+                  type="text"
+                  value={convertTitle}
+                  onChange={(e) => setConvertTitle(e.target.value)}
+                  maxLength={120}
+                  placeholder="Name this converted audio (optional)..."
+                  aria-label="Converted audio name"
+                  className="w-full pb-2.5 bg-transparent border-b border-line focus:border-ink text-xs sm:text-sm font-mono font-semibold text-ink placeholder:text-ink-muted/60 focus:outline-none transition-colors"
+                />
+
+                <input
                   ref={convertInputRef}
                   type="file"
                   accept="audio/*"
@@ -1356,6 +1432,7 @@ export const StudioPage: React.FC = () => {
             voiceRenders={renders}
             visualRenders={visualRenders}
             onSpendTokens={consumeTokens}
+            onRefundTokens={refundLocalOptimistic}
           />
         )}
       </main>
@@ -1735,6 +1812,11 @@ export const StudioPage: React.FC = () => {
           setIsPlaying(true);
           setLibraryOpen(false);
         }}
+        onRenameRender={(id, title) => {
+          setRenders((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, title } : r))
+          );
+        }}
         onDeleteRender={(id) => {
           setRenders((prev) => prev.filter((r) => r.id !== id));
           if (activeRenderId === id) {
@@ -1746,12 +1828,18 @@ export const StudioPage: React.FC = () => {
         }}
         onPlayCreationAudio={({ id, title, outputUrl }) => {
           const existing = renders.find((r) => r.id === id);
-          if (!existing) {
+          if (existing) {
+            if (existing.title !== title) {
+              setRenders((prev) =>
+                prev.map((r) => (r.id === id ? { ...r, title } : r))
+              );
+            }
+          } else {
             setRenders((prev) => [
               {
                 id,
                 title,
-                voiceName: 'R2 Master',
+                voiceName: 'Studio Master',
                 mode: 'TTS',
                 durationSec: 20,
                 format: 'WAV 48kHz',

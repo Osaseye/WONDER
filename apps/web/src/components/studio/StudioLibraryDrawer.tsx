@@ -14,6 +14,7 @@ import {
   Trash,
   GearSix,
   CircleNotch,
+  PencilSimple,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioSlideDrawer } from '@/components/common/StudioOverlay';
@@ -41,6 +42,7 @@ interface StudioLibraryDrawerProps {
   renders: StudioRender[];
   activeRenderId: string | null;
   onPlayRender: (id: string) => void;
+  onRenameRender?: (id: string, title: string) => void;
   onDeleteRender?: (id: string) => void;
   onPlayCreationAudio: (job: {
     id: string;
@@ -98,6 +100,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   renders,
   activeRenderId,
   onPlayRender,
+  onRenameRender,
   onDeleteRender,
   onPlayCreationAudio,
   roleLabel,
@@ -113,6 +116,11 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [hasLoadedJobs, setHasLoadedJobs] = useState(false);
   const [expandedVideoJobId, setExpandedVideoJobId] = useState<string | null>(null);
+  const [editingJobId, setEditingJobId] = useState<string | null>(null);
+  const [editingJobTitle, setEditingJobTitle] = useState('');
+  const [savingJobRename, setSavingJobRename] = useState(false);
+  const [editingRenderId, setEditingRenderId] = useState<string | null>(null);
+  const [editingRenderTitle, setEditingRenderTitle] = useState('');
 
   const fetchCreations = useCallback(async () => {
     setLoadingJobs(true);
@@ -156,12 +164,60 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       await wonderApi.deleteJob(jobId);
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
       setExpandedVideoJobId((prev) => (prev === jobId ? null : prev));
+      if (editingJobId === jobId) {
+        setEditingJobId(null);
+        setEditingJobTitle('');
+      }
       toast.success('Creation deleted');
     } catch (err) {
       toast.error('Failed to delete creation', {
         description: err instanceof Error ? err.message : 'Try again shortly.',
       });
     }
+  };
+
+  const handleSaveJobRename = async (jobId: string) => {
+    const trimmed = editingJobTitle.trim();
+    if (!trimmed) {
+      setEditingJobId(null);
+      setEditingJobTitle('');
+      return;
+    }
+    setSavingJobRename(true);
+    try {
+      const res = await wonderApi.renameJob(jobId, trimmed);
+      setJobs((prev) =>
+        prev.map((j) => {
+          if (j.id !== jobId) return j;
+          if (res?.job) return res.job;
+          return {
+            ...j,
+            input_payload: { ...(j.input_payload ?? {}), title: trimmed },
+            inputPayload: { ...(j.inputPayload ?? {}), title: trimmed },
+          };
+        })
+      );
+      onRenameRender?.(jobId, trimmed);
+      setEditingJobId(null);
+      setEditingJobTitle('');
+      toast.success('Creation renamed');
+    } catch (err) {
+      toast.error('Failed to rename creation', {
+        description: err instanceof Error ? err.message : 'Try again shortly.',
+      });
+    } finally {
+      setSavingJobRename(false);
+    }
+  };
+
+  const handleSaveRenderRename = (renderId: string) => {
+    const trimmed = editingRenderTitle.trim();
+    if (trimmed && onRenameRender) {
+      onRenameRender(renderId, trimmed);
+      toast.success('Audio renamed');
+    }
+    setEditingRenderId(null);
+    setEditingRenderTitle('');
   };
 
   const handleSignOut = async () => {
@@ -297,7 +353,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     No {filter === 'all' ? '' : `${filter} `}creations yet
                   </p>
                   <p className="text-xs text-ink-secondary max-w-[280px] mx-auto">
-                    Your Voice, Visual, and Create renders saved on Cloudflare R2 appear here for instant replay and download.
+                    Your Voice, Visual, and Create renders saved in your studio appear here for instant replay and download.
                   </p>
                 </div>
               ) : (
@@ -317,34 +373,86 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     const isVideo = isVideoJob(job.type);
                     const isAudio = isAudioJob(job.type);
                     const expanded = expandedVideoJobId === job.id;
+                    const rawTitle = job.input_payload?.title ?? job.inputPayload?.title;
+                    const customTitle =
+                      typeof rawTitle === 'string' ? rawTitle.trim() : '';
+                    const displayTitle =
+                      customTitle || JOB_TYPE_LABELS[job.type] || job.type;
+                    const isEditingJob = editingJobId === job.id;
 
                     return (
                       <div key={job.id} className="py-4 space-y-2">
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink">
-                                {isVideo ? (
-                                  <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted" />
-                                ) : (
-                                  <Waveform weight="bold" className="w-3.5 h-3.5 text-ink-muted" />
-                                )}
-                                {JOB_TYPE_LABELS[job.type] ?? job.type}
-                              </span>
-                              <span
-                                className={`font-mono text-[10px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full border ${
-                                  job.status === 'completed'
-                                    ? 'bg-ink text-white border-ink'
-                                    : job.status === 'failed'
-                                      ? 'bg-white text-ink-muted border-line-strong'
-                                      : 'bg-canvas-recessed text-ink border-line'
-                                }`}
-                              >
-                                {job.status}
-                              </span>
-                            </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {isEditingJob ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={editingJobTitle}
+                                  onChange={(e) => setEditingJobTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleSaveJobRename(job.id);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingJobId(null);
+                                      setEditingJobTitle('');
+                                    }
+                                  }}
+                                  maxLength={120}
+                                  autoFocus
+                                  disabled={savingJobRename}
+                                  aria-label="Rename creation"
+                                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white border border-ink text-[13px] font-semibold text-ink focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingJobRename}
+                                  onClick={() => void handleSaveJobRename(job.id)}
+                                  aria-label="Save name"
+                                  className="p-1.5 rounded-full bg-ink text-white hover:bg-accent-hover disabled:opacity-50 transition-colors shrink-0"
+                                >
+                                  <Check weight="bold" className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingJobRename}
+                                  onClick={() => {
+                                    setEditingJobId(null);
+                                    setEditingJobTitle('');
+                                  }}
+                                  aria-label="Cancel rename"
+                                  className="p-1.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors shrink-0"
+                                >
+                                  <X weight="bold" className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink min-w-0">
+                                  {isVideo ? (
+                                    <FilmSlate weight="bold" className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                                  ) : (
+                                    <Waveform weight="bold" className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                                  )}
+                                  <span className="truncate">{displayTitle}</span>
+                                </span>
+                                <span
+                                  className={`font-mono text-[10px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full border shrink-0 ${
+                                    job.status === 'completed'
+                                      ? 'bg-ink text-white border-ink'
+                                      : job.status === 'failed'
+                                        ? 'bg-white text-ink-muted border-line-strong'
+                                        : 'bg-canvas-recessed text-ink border-line'
+                                  }`}
+                                >
+                                  {job.status}
+                                </span>
+                              </div>
+                            )}
 
                             <div className="font-mono text-[11px] text-ink-muted">
+                              {customTitle ? `${JOB_TYPE_LABELS[job.type] ?? job.type} · ` : ''}
                               {dateLabel}
                               {tokenCost > 0 ? ` · ${tokenCost} tokens` : ''}
                             </div>
@@ -360,7 +468,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                                       if (isAudio) {
                                         onPlayCreationAudio({
                                           id: job.id,
-                                          title: JOB_TYPE_LABELS[job.type] ?? 'Audio Master',
+                                          title: displayTitle,
                                           outputUrl: outUrl,
                                         });
                                       } else {
@@ -369,7 +477,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                                         );
                                       }
                                     }}
-                                    aria-label={isAudio ? 'Play audio master' : 'Preview video'}
+                                    aria-label={isAudio ? `Play ${displayTitle}` : `Preview ${displayTitle}`}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
                                   >
                                     <Play weight="fill" className="w-3 h-3" />
@@ -382,7 +490,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                                   target="_blank"
                                   rel="noreferrer"
                                   download
-                                  aria-label={`Download ${JOB_TYPE_LABELS[job.type]}`}
+                                  aria-label={`Download ${displayTitle}`}
                                   className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
                                 >
                                   <DownloadSimple weight="bold" className="w-4 h-4" />
@@ -390,10 +498,24 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                               </>
                             )}
 
+                            {!isEditingJob && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingJobId(job.id);
+                                  setEditingJobTitle(displayTitle);
+                                }}
+                                aria-label={`Rename ${displayTitle}`}
+                                className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                              >
+                                <PencilSimple weight="bold" className="w-4 h-4" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => handleDeleteCreation(job.id)}
-                              aria-label={`Delete ${JOB_TYPE_LABELS[job.type] ?? 'creation'}`}
+                              aria-label={`Delete ${displayTitle}`}
                               className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
                             >
                               <Trash weight="bold" className="w-4 h-4" />
@@ -471,7 +593,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                           <span className="truncate">{saving.name}</span>
                         </div>
                         <div className="text-xs text-ink-secondary truncate">
-                          {saving.accent} · Analyzing voice profile on GPU…
+                          {saving.accent} · Analyzing voice profile…
                         </div>
                       </div>
 
@@ -561,36 +683,93 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 <div className="divide-y divide-line border-y border-line">
                   {renders.map((item) => {
                     const active = item.id === activeRenderId;
+                    const isEditingRender = editingRenderId === item.id;
                     return (
                       <div
                         key={item.id}
-                        className="py-5 flex items-center justify-between gap-4"
+                        className="py-5 flex items-center justify-between gap-3"
                       >
-                        <button
-                          type="button"
-                          onClick={() => onPlayRender(item.id)}
-                          className="flex items-center gap-4 min-w-0 text-left flex-1"
-                        >
-                          <span
-                            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
-                              active
-                                ? 'bg-ink text-white border-ink'
-                                : 'bg-white text-ink border-line-strong'
-                            }`}
-                          >
-                            <Play weight="fill" className="w-3.5 h-3.5 ml-0.5" />
-                          </span>
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="text-[15px] font-semibold text-ink truncate">
-                              {item.title}
-                            </div>
-                            <div className="text-xs text-ink-secondary truncate">
-                              {item.voiceName} · {item.format} · {item.createdAt}
-                            </div>
+                        {isEditingRender ? (
+                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                            <input
+                              type="text"
+                              value={editingRenderTitle}
+                              onChange={(e) => setEditingRenderTitle(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveRenderRename(item.id);
+                                } else if (e.key === 'Escape') {
+                                  setEditingRenderId(null);
+                                  setEditingRenderTitle('');
+                                }
+                              }}
+                              maxLength={120}
+                              autoFocus
+                              aria-label="Rename session audio"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-ink text-[14px] font-semibold text-ink focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveRenderRename(item.id)}
+                              aria-label="Save name"
+                              className="p-1.5 rounded-full bg-ink text-white hover:bg-accent-hover transition-colors shrink-0"
+                            >
+                              <Check weight="bold" className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRenderId(null);
+                                setEditingRenderTitle('');
+                              }}
+                              aria-label="Cancel rename"
+                              className="p-1.5 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors shrink-0"
+                            >
+                              <X weight="bold" className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                        </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onPlayRender(item.id)}
+                            className="flex items-center gap-4 min-w-0 text-left flex-1"
+                          >
+                            <span
+                              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                                active
+                                  ? 'bg-ink text-white border-ink'
+                                  : 'bg-white text-ink border-line-strong'
+                              }`}
+                            >
+                              <Play weight="fill" className="w-3.5 h-3.5 ml-0.5" />
+                            </span>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="text-[15px] font-semibold text-ink truncate">
+                                {item.title}
+                              </div>
+                              <div className="text-xs text-ink-secondary truncate">
+                                {item.voiceName} · {item.format} · {item.createdAt}
+                              </div>
+                            </div>
+                          </button>
+                        )}
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {onRenameRender && !isEditingRender && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingRenderId(item.id);
+                                setEditingRenderTitle(item.title);
+                              }}
+                              aria-label={`Rename ${item.title}`}
+                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <PencilSimple weight="bold" className="w-4 h-4" />
+                            </button>
+                          )}
+
                           {item.audioUrl ? (
                             <a
                               href={item.audioUrl}

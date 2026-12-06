@@ -63,7 +63,7 @@ export async function dispatchInferenceJob(
       provider: 'modal',
       accepted: true,
       externalRunId: data.runId,
-      stepMessage: 'Dispatched to Modal serverless GPU worker',
+      stepMessage: 'Processing in studio...',
     };
   }
 
@@ -71,6 +71,6 @@ export async function dispatchInferenceJob(
   return {
     provider: 'mock',
     accepted: true,
-    stepMessage: 'Queued on local mock inference adapter (plug in Modal in Phase 2)',
+    stepMessage: 'Queued for processing...',
   };
 }

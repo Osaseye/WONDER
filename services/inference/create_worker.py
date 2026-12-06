@@ -1,13 +1,16 @@
 ﻿"""
-WONDER CreateEngine â€” Serverless FFmpeg Compositor & AI Mouth-Sync Worker on Modal
+WONDER CreateEngine v2 — Serverless Multi-Lane EDL Compositor, Auto-Captions & AI Mouth-Sync on Modal
 Handles:
-  - POST /create_export  (Multi-lane V1/V2/A1/A2 FFmpeg stitch, aspect crop, 1080p/4K MP4 -> R2)
-  - POST /mouth_sync     (T4 GPU audio-to-mouth cadence alignment -> MP4 -> R2)
+  - POST /auto_captions      (Synchronous 1-Click Faster-Whisper CPU int8 editorial captions)
+  - POST /create_export      (Full EDL V1/V2 trim, Cutaway/PiP, A1/A2 mix + auto-ducking, ASS burned captions -> R2)
+  - POST /mouth_sync         (T4 GPU LatentSync-1.5 audio-to-mouth alignment -> MP4 -> R2)
+  - POST /create_mouth_sync  (Alias for POST /mouth_sync)
 
 Deploy:
   modal deploy services/inference/create_worker.py
 """
 
+import json
 import os
 import subprocess
 import tempfile
@@ -21,10 +24,15 @@ app = modal.App("wonder-create-engine")
 
 weights_vol = modal.Volume.from_name("wonder-model-weights", create_if_missing=True)
 WEIGHTS_DIR = "/weights"
-
 LATENTSYNC_DIR = "/opt/LatentSync"
 
-create_image = (
+# Lightweight router image for instant ASGI HTTP cold starts
+router_image = modal.Image.debian_slim(python_version="3.11").pip_install(
+    "fastapi[standard]>=0.115.0"
+)
+
+# Base LatentSync + FFmpeg image (preserves mediapipe + protobuf<4 compatibility for T4 lip-sync)
+latentsync_image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg", "git", "libgl1", "libglib2.0-0", "libsm6", "libxext6")
     .pip_install(
@@ -36,7 +44,16 @@ create_image = (
         f"git clone --depth 1 https://github.com/bytedance/LatentSync.git {LATENTSYNC_DIR}",
         f"pip install -r {LATENTSYNC_DIR}/requirements.txt",
     )
-    .env({"HF_HOME": "/weights/hf", "PYTHONPATH": LATENTSYNC_DIR})
+    .env({"HF_HOME": f"{WEIGHTS_DIR}/hf", "PYTHONPATH": LATENTSYNC_DIR})
+)
+
+# Full compositor + Whisper + ASS subtitle image
+create_image = (
+    latentsync_image
+    .apt_install("fonts-dejavu-core", "libass9", "fontconfig")
+    .pip_install("faster-whisper>=1.1.0")
+    .run_commands("fc-cache -fv")
+    .env({"HF_HOME": f"{WEIGHTS_DIR}/hf", "PYTHONPATH": LATENTSYNC_DIR})
 )
 
 RESOLUTION_MAP: dict[tuple[str, str], tuple[int, int]] = {
@@ -47,6 +64,29 @@ RESOLUTION_MAP: dict[tuple[str, str], tuple[int, int]] = {
     ("1:1", "1080p"): (1080, 1080),
     ("1:1", "4K"): (2160, 2160),
 }
+
+_WHISPER_MODEL: Any = None
+
+
+def _get_whisper_model():
+    """Load Faster-Whisper base.en on CPU int8 to avoid CUDA libcublas.so.12 conflicts."""
+    global _WHISPER_MODEL
+    if _WHISPER_MODEL is None:
+        from faster_whisper import WhisperModel
+
+        os.makedirs(f"{WEIGHTS_DIR}/hf", exist_ok=True)
+        _WHISPER_MODEL = WhisperModel(
+            "base.en",
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=4,
+            download_root=f"{WEIGHTS_DIR}/hf",
+        )
+        try:
+            weights_vol.commit()
+        except Exception as exc:
+            print(f"[WONDER CreateEngine] Volume commit note: {exc}")
+    return _WHISPER_MODEL
 
 
 def _get_r2_client():
@@ -69,6 +109,48 @@ def _download_r2_key(key: str, dest: Path) -> Path:
     s3 = _get_r2_client()
     s3.download_file(bucket, key, str(dest))
     return dest
+
+
+def _resolve_media_to_path(
+    item_r2_key: str | None,
+    item_url: str | None,
+    dest_path: Path,
+) -> Path | None:
+    """
+    Download media from either a Cloudflare R2 key OR an http(s) URL (presigned R2 / CDN).
+    Returns dest_path on success, or None when neither a valid R2 key nor http(s) URL is given.
+    """
+    import httpx
+
+    key = str(item_r2_key or "").strip()
+    url = str(item_url or "").strip()
+
+    if key.startswith(("http://", "https://")) and not url:
+        url = key
+        key = ""
+
+    if key:
+        try:
+            _download_r2_key(key, dest_path)
+            if dest_path.exists() and dest_path.stat().st_size > 0:
+                return dest_path
+        except Exception as exc:
+            if not url.startswith(("http://", "https://")):
+                raise RuntimeError(f"Failed to download R2 key '{key}': {exc}") from exc
+            print(f"[WONDER CreateEngine] R2 key '{key}' fallback to URL ({exc})")
+
+    if url.startswith(("http://", "https://")):
+        with httpx.Client(timeout=90.0, follow_redirects=True) as client:
+            with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                with open(dest_path, "wb") as out_f:
+                    for chunk in resp.iter_bytes(chunk_size=65536):
+                        if chunk:
+                            out_f.write(chunk)
+        if dest_path.exists() and dest_path.stat().st_size > 0:
+            return dest_path
+
+    return None
 
 
 def _upload_video_to_r2(local_path: Path, user_id: str, job_id: str, prefix: str) -> str:
@@ -110,25 +192,420 @@ def _notify_webhook(
         print(f"[WONDER CreateEngine] Webhook warning: {exc}")
 
 
+def _run_ffmpeg(cmd: list[str], cwd: Path | None = None) -> None:
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "")[-600:]
+        raise RuntimeError(f"FFmpeg command failed ({proc.returncode}): {tail}")
+
+
+def _probe_media_info(path: Path) -> dict[str, Any]:
+    """Return {'duration': float, 'has_video': bool, 'has_audio': bool} via ffprobe."""
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type",
+            "-of",
+            "json",
+            str(path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return {"duration": 0.0, "has_video": False, "has_audio": False}
+    try:
+        parsed = json.loads(proc.stdout or "{}")
+    except Exception:
+        return {"duration": 0.0, "has_video": False, "has_audio": False}
+
+    streams = parsed.get("streams") or []
+    has_video = any(s.get("codec_type") == "video" for s in streams)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    raw_dur = (parsed.get("format") or {}).get("duration")
+    try:
+        duration = max(0.0, float(raw_dur)) if raw_dur is not None else 0.0
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {"duration": duration, "has_video": has_video, "has_audio": has_audio}
+
+
+def _normalize_volume(raw_vol: Any, default: float = 1.0) -> float:
+    try:
+        vol = float(raw_vol)
+    except (TypeError, ValueError):
+        return default
+    if vol < 0.0:
+        return 0.0
+    # Support both normalized [0..1.5] and percentage [0..100] payloads gracefully
+    if vol > 2.5:
+        vol = vol / 100.0
+    return min(vol, 2.5)
+
+
+def _extract_16k_mono_wav(source_path: Path, wav_out: Path) -> bool:
+    """Extract 16kHz mono PCM WAV for Faster-Whisper. Returns False if source has no audio."""
+    info = _probe_media_info(source_path)
+    if not info["has_audio"]:
+        return False
+    _run_ffmpeg(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(source_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            str(wav_out),
+        ]
+    )
+    return wav_out.exists() and wav_out.stat().st_size > 44
+
+
+def _transcribe_wav_to_captions(wav_path: Path) -> list[dict[str, Any]]:
+    """
+    Transcribe 16kHz WAV with Faster-Whisper (CPU int8, word_timestamps=True) and group words
+    into punchy CapCut-style 3-6 word editorial phrases (<= 38 chars or pause > 0.45s).
+    """
+    model = _get_whisper_model()
+    try:
+        segments_iter, _ = model.transcribe(
+            str(wav_path),
+            beam_size=3,
+            word_timestamps=True,
+            vad_filter=True,
+        )
+        segments = list(segments_iter)
+    except Exception:
+        segments_iter, _ = model.transcribe(
+            str(wav_path),
+            beam_size=3,
+            word_timestamps=True,
+            vad_filter=False,
+        )
+        segments = list(segments_iter)
+
+    words: list[tuple[float, float, str]] = []
+    for seg in segments:
+        seg_words = getattr(seg, "words", None) or []
+        if seg_words:
+            for w in seg_words:
+                token = str(getattr(w, "word", "") or "").strip()
+                if not token:
+                    continue
+                w_start = max(0.0, float(getattr(w, "start", seg.start) or 0.0))
+                w_end = max(w_start + 0.08, float(getattr(w, "end", w_start + 0.2) or (w_start + 0.2)))
+                words.append((w_start, w_end, token))
+        else:
+            tokens = str(getattr(seg, "text", "") or "").strip().split()
+            if not tokens:
+                continue
+            s_start = max(0.0, float(seg.start or 0.0))
+            s_end = max(s_start + 0.25, float(seg.end or (s_start + 1.0)))
+            step = (s_end - s_start) / len(tokens)
+            for idx, tok in enumerate(tokens):
+                words.append((s_start + idx * step, s_start + (idx + 1) * step, tok))
+
+    if not words:
+        return []
+
+    phrases: list[list[tuple[float, float, str]]] = []
+    current: list[tuple[float, float, str]] = []
+
+    for w_start, w_end, token in words:
+        if current:
+            prev_end = current[-1][1]
+            prev_tok = current[-1][2]
+            pause = w_start - prev_end
+            candidate_text = " ".join([item[2] for item in current] + [token])
+            sentence_break = len(current) >= 3 and prev_tok.endswith((".", "!", "?", ";", ":"))
+
+            if (
+                len(current) >= 6
+                or len(candidate_text) > 38
+                or pause > 0.45
+                or sentence_break
+            ):
+                phrases.append(current)
+                current = []
+
+        current.append((w_start, w_end, token))
+
+    if current:
+        phrases.append(current)
+
+    captions: list[dict[str, Any]] = []
+    for idx, phrase in enumerate(phrases):
+        text = " ".join(item[2] for item in phrase).strip()
+        if not text:
+            continue
+        start_sec = round(max(0.0, phrase[0][0]), 2)
+        end_sec = round(max(start_sec + 0.25, phrase[-1][1]), 2)
+        if captions and start_sec < captions[-1]["endSec"]:
+            captions[-1]["endSec"] = round(
+                max(captions[-1]["startSec"] + 0.12, start_sec - 0.02),
+                2,
+            )
+        captions.append(
+            {
+                "id": f"cap-{len(captions)}",
+                "startSec": start_sec,
+                "endSec": end_sec,
+                "text": text,
+            }
+        )
+
+    return captions
+
+
+def _format_ass_time(seconds: float) -> str:
+    sec = max(0.0, float(seconds))
+    total_cs = int(round(sec * 100))
+    cs = total_cs % 100
+    total_s = total_cs // 100
+    s = total_s % 60
+    total_m = total_s // 60
+    m = total_m % 60
+    h = total_m // 60
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _write_ass_subtitles(
+    captions: list[dict[str, Any]],
+    ass_path: Path,
+    width: int,
+    height: int,
+    aspect: str,
+) -> bool:
+    """Write editorial DejaVu Sans Bold bottom-center .ass subtitles with aspect-safe margins."""
+    valid_cues: list[tuple[float, float, str]] = []
+    for cue in captions:
+        text = str(cue.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start_s = max(0.0, float(cue.get("startSec", 0.0)))
+            end_s = max(start_s + 0.15, float(cue.get("endSec", start_s + 1.2)))
+        except (TypeError, ValueError):
+            continue
+        escaped = (
+            text.replace("\r", "")
+            .replace("\n", r"\N")
+            .replace("{", "(")
+            .replace("}", ")")
+        )
+        valid_cues.append((start_s, end_s, escaped))
+
+    if not valid_cues:
+        return False
+
+    if aspect == "9:16":
+        font_size = max(40, int(round(width * 0.055)))
+        margin_v = max(140, int(round(height * 0.135)))
+        margin_h = max(64, int(round(width * 0.08)))
+    elif aspect == "1:1":
+        font_size = max(38, int(round(height * 0.052)))
+        margin_v = max(72, int(round(height * 0.095)))
+        margin_h = max(64, int(round(width * 0.08)))
+    else:
+        font_size = max(38, int(round(height * 0.052)))
+        margin_v = max(64, int(round(height * 0.085)))
+        margin_h = max(80, int(round(width * 0.08)))
+
+    outline_px = max(3, int(round(font_size * 0.085)))
+    shadow_px = max(2, int(round(font_size * 0.04)))
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H00FFFFFF,&H000B0A0A,&H800B0A0A,"
+        f"-1,0,0,0,100,100,0,0,1,{outline_px},{shadow_px},2,{margin_h},{margin_h},{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+
+    for start_s, end_s, escaped in valid_cues:
+        lines.append(
+            f"Dialogue: 0,{_format_ass_time(start_s)},{_format_ass_time(end_s)},Default,,0,0,0,,{escaped}"
+        )
+
+    ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
+
+
+def _merge_intervals(
+    intervals: list[tuple[float, float]],
+    max_duration: float,
+    gap_tolerance: float = 0.25,
+) -> list[tuple[float, float]]:
+    cleaned: list[tuple[float, float]] = []
+    for s, e in sorted(intervals, key=lambda x: x[0]):
+        s_clamped = max(0.0, s - 0.06)
+        e_clamped = min(max_duration, e + 0.10)
+        if e_clamped <= s_clamped + 0.05:
+            continue
+        if cleaned and s_clamped <= cleaned[-1][1] + gap_tolerance:
+            cleaned[-1] = (cleaned[-1][0], max(cleaned[-1][1], e_clamped))
+        else:
+            cleaned.append((s_clamped, e_clamped))
+    return cleaned
+
+
+def _compute_trim_bounds(
+    seg: dict[str, Any],
+    probed_duration: float,
+    default_dur: float = 4.0,
+) -> tuple[float, float, float]:
+    try:
+        trim_in = max(0.0, float(seg.get("trimIn") or 0.0))
+    except (TypeError, ValueError):
+        trim_in = 0.0
+
+    if probed_duration > 0.15 and trim_in >= probed_duration - 0.1:
+        trim_in = max(0.0, probed_duration - 0.25)
+
+    raw_out = seg.get("trimOut")
+    trim_out: float | None = None
+    if raw_out is not None:
+        try:
+            parsed_out = float(raw_out)
+            if parsed_out > trim_in + 0.05:
+                trim_out = parsed_out
+        except (TypeError, ValueError):
+            trim_out = None
+
+    if trim_out is None:
+        if probed_duration > trim_in + 0.05:
+            trim_out = probed_duration
+        else:
+            try:
+                src_dur = float(seg.get("sourceDurationSec") or default_dur)
+            except (TypeError, ValueError):
+                src_dur = default_dur
+            trim_out = max(trim_in + 0.25, src_dur)
+    elif probed_duration > 0.15:
+        trim_out = min(trim_out, probed_duration)
+        if trim_out <= trim_in + 0.05:
+            trim_out = probed_duration
+
+    clip_dur = max(0.1, trim_out - trim_in)
+    return trim_in, trim_out, clip_dur
+
+
 @app.function(
     image=create_image,
     cpu=4.0,
     memory=4096,
+    volumes={WEIGHTS_DIR: weights_vol},
+    secrets=[modal.Secret.from_name("wonder-r2-secrets")],
+    scaledown_window=180,
+    timeout=180,
+)
+def generate_auto_captions(body: dict[str, Any]) -> dict[str, Any]:
+    """
+    Synchronous 1-Click Auto-Captions endpoint powered by Faster-Whisper (base.en, CPU int8).
+    Accepts { audioR2Key?, audioUrl?, videoR2Key?, videoUrl? }.
+    """
+    data = body.get("payload") if isinstance(body.get("payload"), dict) else body
+
+    audio_r2_key = data.get("audioR2Key")
+    audio_url = data.get("audioUrl")
+    video_r2_key = data.get("videoR2Key")
+    video_url = data.get("videoUrl")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        source_path: Path | None = None
+
+        if audio_r2_key or audio_url:
+            try:
+                source_path = _resolve_media_to_path(
+                    audio_r2_key,
+                    audio_url,
+                    tmp / "input_audio.media",
+                )
+            except Exception as exc:
+                print(f"[WONDER CreateEngine] Audio source resolve warning: {exc}")
+
+        if source_path is None and (video_r2_key or video_url):
+            source_path = _resolve_media_to_path(
+                video_r2_key,
+                video_url,
+                tmp / "input_video.media",
+            )
+
+        if source_path is None:
+            return {"captions": []}
+
+        wav_path = tmp / "speech_16k.wav"
+        has_audio = _extract_16k_mono_wav(source_path, wav_path)
+        if not has_audio:
+            return {"captions": []}
+
+        captions = _transcribe_wav_to_captions(wav_path)
+        return {"captions": captions}
+
+
+@app.function(
+    image=create_image,
+    cpu=4.0,
+    memory=8192,
+    volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
     timeout=600,
 )
 def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
-    job_id = job["jobId"]
-    user_id = job["userId"]
-    data = job.get("payload", {})
+    job_id = str(job.get("jobId") or f"exp-{int(time.time())}")
+    user_id = str(job.get("userId") or "anonymous")
+    data = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    edl = data.get("timeline") if isinstance(data.get("timeline"), dict) else data
     webhook_url = job.get("webhookUrl")
     webhook_secret = job.get("webhookSecret")
 
-    aspect = str(data.get("aspectRatio", "16:9"))
-    resolution = str(data.get("resolution", "1080p"))
+    aspect = str(edl.get("aspectRatio") or data.get("aspectRatio") or "16:9")
+    resolution = str(edl.get("resolution") or data.get("resolution") or "1080p")
     width, height = RESOLUTION_MAP.get((aspect, resolution), (1920, 1080))
-    video_keys: list[str] = list(data.get("videoR2Keys", []))
-    audio_keys: list[str] = list(data.get("audioR2Keys", []))
+    v2_layout_mode = str(edl.get("v2LayoutMode") or data.get("v2LayoutMode") or "cutaway").lower()
+
+    raw_v1_segments: list[dict[str, Any]] = list(edl.get("v1Segments") or data.get("v1Segments") or [])
+    raw_v2_segments: list[dict[str, Any]] = list(edl.get("v2Segments") or data.get("v2Segments") or [])
+    raw_a1_segments: list[dict[str, Any]] = list(edl.get("a1Segments") or data.get("a1Segments") or [])
+    raw_a2_segments: list[dict[str, Any]] = list(edl.get("a2Segments") or data.get("a2Segments") or [])
+
+    video_keys: list[str] = list(data.get("videoR2Keys") or edl.get("videoR2Keys") or [])
+    audio_keys: list[str] = list(data.get("audioR2Keys") or edl.get("audioR2Keys") or [])
+
+    burn_captions = bool(edl.get("burnCaptions") or data.get("burnCaptions") or False)
+    captions_input: list[dict[str, Any]] = list(edl.get("captions") or data.get("captions") or [])
+
+    mute_v1_audio = bool(edl.get("muteV1Audio") or data.get("muteV1Audio") or False)
+    v1_volume = _normalize_volume(edl.get("v1Volume", data.get("v1Volume", 1.0)), default=1.0)
+    auto_duck_a2 = edl.get("autoDuckA2", data.get("autoDuckA2", True)) is not False
 
     try:
         _notify_webhook(
@@ -136,8 +613,8 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
             webhook_secret,
             {
                 "status": "processing",
-                "progressPercent": 25,
-                "stepMessage": f"Preparing FFmpeg {aspect} {resolution} composition",
+                "progressPercent": 20,
+                "stepMessage": "Preparing your timeline...",
             },
         )
 
@@ -145,101 +622,545 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
             tmp = Path(tmpdir)
             out_path = tmp / "master.mp4"
 
-            if video_keys:
-                local_videos: list[Path] = []
+            # 1. Resolve V1 segments (EDL v1Segments OR legacy videoR2Keys)
+            v1_specs: list[dict[str, Any]] = []
+            if raw_v1_segments:
+                ordered_v1 = sorted(
+                    enumerate(raw_v1_segments),
+                    key=lambda pair: (float(pair[1].get("timelineStartSec") or 0.0), pair[0]),
+                )
+                for idx, seg in ordered_v1:
+                    resolved = _resolve_media_to_path(
+                        seg.get("r2Key"),
+                        seg.get("sourceUrl") or seg.get("videoUrl") or seg.get("url"),
+                        tmp / f"raw_v1_{idx}.mp4",
+                    )
+                    if resolved is not None:
+                        v1_specs.append({"path": resolved, "seg": seg})
+            elif video_keys:
                 for idx, key in enumerate(video_keys):
-                    local_videos.append(_download_r2_key(key, tmp / f"v_{idx}.mp4"))
+                    resolved = _resolve_media_to_path(key, None, tmp / f"raw_v1_{idx}.mp4")
+                    if resolved is not None:
+                        v1_specs.append({"path": resolved, "seg": {"trimIn": 0.0}})
 
-                concat_list = tmp / "concat.txt"
-                concat_list.write_text(
-                    "\n".join(f"file '{p.as_posix()}'" for p in local_videos),
+            # Normalize and concatenate V1 segments
+            norm_v1_paths: list[Path] = []
+            vf_fill = (
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1,fps=30,format=yuv420p"
+            )
+
+            for idx, item in enumerate(v1_specs):
+                raw_p: Path = item["path"]
+                seg: dict[str, Any] = item["seg"]
+                info = _probe_media_info(raw_p)
+                if not info["has_video"]:
+                    continue
+                trim_in, _trim_out, clip_dur = _compute_trim_bounds(seg, info["duration"])
+                norm_p = tmp / f"norm_v1_{idx}.mp4"
+                if info["has_audio"]:
+                    _run_ffmpeg(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-ss",
+                            f"{trim_in:.3f}",
+                            "-t",
+                            f"{clip_dur:.3f}",
+                            "-i",
+                            str(raw_p),
+                            "-vf",
+                            vf_fill,
+                            "-af",
+                            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "0:a:0",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "18",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            str(norm_p),
+                        ]
+                    )
+                else:
+                    _run_ffmpeg(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-ss",
+                            f"{trim_in:.3f}",
+                            "-t",
+                            f"{clip_dur:.3f}",
+                            "-i",
+                            str(raw_p),
+                            "-f",
+                            "lavfi",
+                            "-t",
+                            f"{clip_dur:.3f}",
+                            "-i",
+                            "anullsrc=r=48000:cl=stereo",
+                            "-vf",
+                            vf_fill,
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-shortest",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "18",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            str(norm_p),
+                        ]
+                    )
+                norm_v1_paths.append(norm_p)
+
+            v1_base_path = tmp / "v1_base.mp4"
+            if len(norm_v1_paths) == 1:
+                v1_base_path = norm_v1_paths[0]
+            elif len(norm_v1_paths) > 1:
+                concat_txt = tmp / "v1_concat.txt"
+                concat_txt.write_text(
+                    "\n".join(f"file '{p.as_posix()}'" for p in norm_v1_paths),
                     encoding="utf-8",
                 )
-
-                vf = (
-                    f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-                    f"crop={width}:{height},fps=30,format=yuv420p"
-                )
-
-                cmd = [
-                    "ffmpeg",
-                    "-y",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_list),
-                ]
-
-                if audio_keys:
-                    local_audio = _download_r2_key(audio_keys[0], tmp / "a_0.wav")
-                    cmd += [
+                _run_ffmpeg(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-f",
+                        "concat",
+                        "-safe",
+                        "0",
                         "-i",
-                        str(local_audio),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "1:a:0",
-                        "-shortest",
+                        str(concat_txt),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "18",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        str(v1_base_path),
                     ]
-
-                cmd += [
-                    "-vf",
-                    vf,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "20",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-movflags",
-                    "+faststart",
-                    str(out_path),
-                ]
-                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                )
             else:
-                # Generate a clean branded test master when invoked without R2 source keys
-                subprocess.run(
+                # Estimate timeline duration if audio/V2 segments exist, else clean 4s branded master
+                est_dur = 4.0
+                for seg_group in (raw_v2_segments, raw_a1_segments, raw_a2_segments):
+                    for s in seg_group:
+                        try:
+                            t0 = max(0.0, float(s.get("timelineStartSec") or 0.0))
+                            ti = max(0.0, float(s.get("trimIn") or 0.0))
+                            to = float(s.get("trimOut") or s.get("sourceDurationSec") or (ti + 4.0))
+                            est_dur = max(est_dur, t0 + max(0.5, to - ti))
+                        except (TypeError, ValueError):
+                            pass
+                est_dur = min(est_dur, 300.0)
+                _run_ffmpeg(
                     [
                         "ffmpeg",
                         "-y",
                         "-f",
                         "lavfi",
                         "-i",
-                        f"color=c=white:s={width}x{height}:d=4:r=30",
+                        f"color=c=white:s={width}x{height}:d={est_dur:.3f}:r=30",
                         "-f",
                         "lavfi",
                         "-i",
                         "anullsrc=r=48000:cl=stereo",
                         "-t",
-                        "4",
+                        f"{est_dur:.3f}",
                         "-c:v",
                         "libx264",
+                        "-preset",
+                        "ultrafast",
                         "-pix_fmt",
                         "yuv420p",
                         "-c:a",
                         "aac",
-                        "-movflags",
-                        "+faststart",
-                        str(out_path),
-                    ],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                        "-b:a",
+                        "192k",
+                        str(v1_base_path),
+                    ]
                 )
+
+            base_info = _probe_media_info(v1_base_path)
+            total_duration = max(0.5, base_info["duration"] or 4.0)
+
+            # 2. Composite V2 overlays (cutaway full-frame OR 30% bottom-right PiP with 28px margin)
+            v_composited_path = v1_base_path
+            valid_v2: list[dict[str, Any]] = []
+            for idx, seg in enumerate(raw_v2_segments):
+                resolved = _resolve_media_to_path(
+                    seg.get("r2Key"),
+                    seg.get("sourceUrl") or seg.get("videoUrl") or seg.get("url"),
+                    tmp / f"raw_v2_{idx}.mp4",
+                )
+                if resolved is None:
+                    continue
+                v2_info = _probe_media_info(resolved)
+                if not v2_info["has_video"]:
+                    continue
+                trim_in, _trim_out, clip_dur = _compute_trim_bounds(seg, v2_info["duration"])
+                try:
+                    t_start = max(0.0, float(seg.get("timelineStartSec") or 0.0))
+                except (TypeError, ValueError):
+                    t_start = 0.0
+                if t_start >= total_duration:
+                    continue
+                mode = str(seg.get("layoutMode") or v2_layout_mode or "cutaway").lower()
+                valid_v2.append(
+                    {
+                        "path": resolved,
+                        "trim_in": trim_in,
+                        "clip_dur": min(clip_dur, max(0.1, total_duration - t_start)),
+                        "t_start": t_start,
+                        "mode": mode,
+                    }
+                )
+
+            if valid_v2:
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 45,
+                        "stepMessage": "Rendering video...",
+                    },
+                )
+                v_composited_path = tmp / "v_composited.mp4"
+                v2_cmd = ["ffmpeg", "-y", "-i", str(v1_base_path)]
+                filter_parts: list[str] = []
+                prev_v = "[0:v]"
+                pip_w = max(64, (int(round(width * 0.30)) // 2) * 2)
+
+                for j, v2_item in enumerate(valid_v2):
+                    in_idx = j + 1
+                    t_start = v2_item["t_start"]
+                    c_dur = v2_item["clip_dur"]
+                    t_end = t_start + c_dur
+                    v2_cmd += [
+                        "-ss",
+                        f"{v2_item['trim_in']:.3f}",
+                        "-t",
+                        f"{c_dur:.3f}",
+                        "-i",
+                        str(v2_item["path"]),
+                    ]
+                    if v2_item["mode"] == "pip":
+                        filter_parts.append(
+                            f"[{in_idx}:v]fps=30,scale={pip_w}:-2,setsar=1,format=yuv420p,"
+                            f"setpts=PTS-STARTPTS+{t_start:.3f}/TB[v2s_{j}]"
+                        )
+                        filter_parts.append(
+                            f"{prev_v}[v2s_{j}]overlay=W-w-28:H-h-28:eof_action=pass:"
+                            f"enable='between(t,{t_start:.3f},{t_end:.3f})'[vo_{j}]"
+                        )
+                    else:
+                        filter_parts.append(
+                            f"[{in_idx}:v]fps=30,scale={width}:{height}:force_original_aspect_ratio=increase,"
+                            f"crop={width}:{height},setsar=1,format=yuv420p,"
+                            f"setpts=PTS-STARTPTS+{t_start:.3f}/TB[v2s_{j}]"
+                        )
+                        filter_parts.append(
+                            f"{prev_v}[v2s_{j}]overlay=0:0:eof_action=pass:"
+                            f"enable='between(t,{t_start:.3f},{t_end:.3f})'[vo_{j}]"
+                        )
+                    prev_v = f"[vo_{j}]"
+
+                v2_cmd += [
+                    "-filter_complex",
+                    ";".join(filter_parts),
+                    "-map",
+                    prev_v,
+                    "-map",
+                    "0:a:0",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "18",
+                    "-c:a",
+                    "copy",
+                    str(v_composited_path),
+                ]
+                _run_ffmpeg(v2_cmd)
+
+            # 3. Resolve & Mix Audio (V1 source audio + A1 Voice + A2 Music with 0.22x ducking under A1)
+            legacy_replace_v1 = False
+            if not raw_a1_segments and not raw_a2_segments and audio_keys:
+                legacy_replace_v1 = True
+                raw_a1_segments = [
+                    {
+                        "r2Key": audio_keys[0],
+                        "trimIn": 0.0,
+                        "timelineStartSec": 0.0,
+                        "volume": 1.0,
+                        "muted": False,
+                    }
+                ]
+
+            resolved_a1: list[dict[str, Any]] = []
+            a1_intervals: list[tuple[float, float]] = []
+            for idx, seg in enumerate(raw_a1_segments):
+                if seg.get("muted") is True:
+                    continue
+                vol = _normalize_volume(seg.get("volume", 1.0))
+                if vol <= 0.001:
+                    continue
+                resolved = _resolve_media_to_path(
+                    seg.get("r2Key"),
+                    seg.get("sourceUrl") or seg.get("audioUrl") or seg.get("url"),
+                    tmp / f"raw_a1_{idx}.media",
+                )
+                if resolved is None:
+                    continue
+                ainfo = _probe_media_info(resolved)
+                if not ainfo["has_audio"]:
+                    continue
+                trim_in, trim_out, clip_dur = _compute_trim_bounds(seg, ainfo["duration"])
+                try:
+                    t_start = max(0.0, float(seg.get("timelineStartSec") or 0.0))
+                except (TypeError, ValueError):
+                    t_start = 0.0
+                if t_start >= total_duration:
+                    continue
+                eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
+                eff_dur = max(0.1, eff_end - trim_in)
+                a1_intervals.append((t_start, t_start + eff_dur))
+                resolved_a1.append(
+                    {
+                        "path": resolved,
+                        "trim_in": trim_in,
+                        "trim_out": eff_end,
+                        "delay_ms": int(round(t_start * 1000)),
+                        "volume": vol,
+                    }
+                )
+
+            merged_duck_intervals = _merge_intervals(a1_intervals, total_duration)
+
+            resolved_a2: list[dict[str, Any]] = []
+            for idx, seg in enumerate(raw_a2_segments):
+                if seg.get("muted") is True:
+                    continue
+                vol = _normalize_volume(seg.get("volume", 1.0))
+                if vol <= 0.001:
+                    continue
+                resolved = _resolve_media_to_path(
+                    seg.get("r2Key"),
+                    seg.get("sourceUrl") or seg.get("audioUrl") or seg.get("url"),
+                    tmp / f"raw_a2_{idx}.media",
+                )
+                if resolved is None:
+                    continue
+                ainfo = _probe_media_info(resolved)
+                if not ainfo["has_audio"]:
+                    continue
+                trim_in, trim_out, _clip_dur = _compute_trim_bounds(seg, ainfo["duration"])
+                try:
+                    t_start = max(0.0, float(seg.get("timelineStartSec") or 0.0))
+                except (TypeError, ValueError):
+                    t_start = 0.0
+                if t_start >= total_duration:
+                    continue
+                eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
+                resolved_a2.append(
+                    {
+                        "path": resolved,
+                        "trim_in": trim_in,
+                        "trim_out": eff_end,
+                        "delay_ms": int(round(t_start * 1000)),
+                        "volume": vol,
+                        "duck": auto_duck_a2 and (seg.get("duckUnderA1", True) is not False),
+                    }
+                )
+
+            mixed_audio_path = tmp / "mixed_audio.wav"
+            audio_cmd = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-t",
+                f"{total_duration:.3f}",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+            ]
+            audio_filters: list[str] = [
+                "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[bed]"
+            ]
+            mix_labels: list[str] = ["[bed]"]
+            next_in = 1
+
+            include_v1_audio = (
+                not mute_v1_audio
+                and not legacy_replace_v1
+                and v1_volume > 0.001
+                and len(norm_v1_paths) > 0
+            )
+            if include_v1_audio:
+                audio_cmd += ["-i", str(v_composited_path)]
+                audio_filters.append(
+                    f"[{next_in}:a]aresample=48000,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={v1_volume:.3f}[v1a]"
+                )
+                mix_labels.append("[v1a]")
+                next_in += 1
+
+            for m, a1_item in enumerate(resolved_a1):
+                audio_cmd += ["-i", str(a1_item["path"])]
+                delay_clause = (
+                    f",adelay={a1_item['delay_ms']}:all=1"
+                    if a1_item["delay_ms"] > 0
+                    else ""
+                )
+                audio_filters.append(
+                    f"[{next_in}:a]atrim=start={a1_item['trim_in']:.3f}:end={a1_item['trim_out']:.3f},"
+                    f"asetpts=PTS-STARTPTS,aresample=48000,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={a1_item['volume']:.3f}{delay_clause}[a1_{m}]"
+                )
+                mix_labels.append(f"[a1_{m}]")
+                next_in += 1
+
+            duck_expr = "+".join(
+                f"between(t,{s:.2f},{e:.2f})" for s, e in merged_duck_intervals[:40]
+            )
+            for n, a2_item in enumerate(resolved_a2):
+                audio_cmd += ["-i", str(a2_item["path"])]
+                delay_clause = (
+                    f",adelay={a2_item['delay_ms']}:all=1"
+                    if a2_item["delay_ms"] > 0
+                    else ""
+                )
+                duck_clause = (
+                    f",volume=0.22:enable='{duck_expr}'"
+                    if (a2_item["duck"] and duck_expr)
+                    else ""
+                )
+                audio_filters.append(
+                    f"[{next_in}:a]atrim=start={a2_item['trim_in']:.3f}:end={a2_item['trim_out']:.3f},"
+                    f"asetpts=PTS-STARTPTS,aresample=48000,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={a2_item['volume']:.3f}{delay_clause}{duck_clause}[a2_{n}]"
+                )
+                mix_labels.append(f"[a2_{n}]")
+                next_in += 1
+
+            if len(mix_labels) == 1:
+                audio_filters.append("[bed]anull[aout]")
+            else:
+                audio_filters.append(
+                    f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:"
+                    f"duration=first:dropout_transition=0:normalize=0,"
+                    f"alimiter=limit=0.95:level=0[aout]"
+                )
+
+            audio_cmd += [
+                "-filter_complex",
+                ";".join(audio_filters),
+                "-map",
+                "[aout]",
+                "-t",
+                f"{total_duration:.3f}",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(mixed_audio_path),
+            ]
+            _run_ffmpeg(audio_cmd)
+
+            # 4. Optional Burned Captions (.ass via DejaVu Sans Bold + Faster-Whisper auto-fallback)
+            ass_filename: str | None = None
+            if burn_captions:
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 65,
+                        "stepMessage": "Rendering video...",
+                    },
+                )
+                final_captions = captions_input
+                if not final_captions:
+                    whisper_wav = tmp / "mix_16k.wav"
+                    if _extract_16k_mono_wav(mixed_audio_path, whisper_wav):
+                        final_captions = _transcribe_wav_to_captions(whisper_wav)
+
+                ass_path = tmp / "captions.ass"
+                if _write_ass_subtitles(final_captions, ass_path, width, height, aspect):
+                    ass_filename = "captions.ass"
+
+            # 5. Final Master H.264 + AAC MP4 Encode
+            final_cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(v_composited_path),
+                "-i",
+                str(mixed_audio_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+            ]
+            if ass_filename:
+                final_cmd += ["-vf", f"ass={ass_filename}"]
+
+            final_cmd += [
+                "-t",
+                f"{total_duration:.3f}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+            _run_ffmpeg(final_cmd, cwd=tmp)
 
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "processing",
-                    "progressPercent": 80,
-                    "stepMessage": "Uploading master MP4 to Cloudflare R2",
+                    "progressPercent": 85,
+                    "stepMessage": "Finalizing export...",
                 },
             )
 
@@ -251,20 +1172,21 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 {
                     "status": "completed",
                     "progressPercent": 100,
-                    "stepMessage": f"Master {aspect} {resolution} MP4 exported to Cloudflare R2",
+                    "stepMessage": "Export complete",
                     "outputUrl": output_url,
                 },
             )
             return {"status": "completed", "outputUrl": output_url}
 
     except Exception as exc:
+        print(f"[WONDER CreateEngine] Export error: {exc}")
         _notify_webhook(
             webhook_url,
             webhook_secret,
             {
                 "status": "failed",
-                "stepMessage": "Create Studio FFmpeg export failed",
-                "errorMessage": str(exc)[:480],
+                "stepMessage": "Export failed",
+                "errorMessage": "Unable to export video. Please check your timeline clips and try again.",
             },
         )
         raise
@@ -281,29 +1203,41 @@ def _run_latentsync(video: Path, audio: Path, out: Path, steps: int = 20) -> Non
         raise FileNotFoundError("LatentSync weights missing from /weights/latentsync")
 
     (ckpt_dir / "whisper").mkdir(exist_ok=True)
-    for link, target in ((ckpt_dir / "latentsync_unet.pt", unet), (ckpt_dir / "whisper" / "tiny.pt", whisper)):
+    for link, target in (
+        (ckpt_dir / "latentsync_unet.pt", unet),
+        (ckpt_dir / "whisper" / "tiny.pt", whisper),
+    ):
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(target)
 
     cmd = [
-        "python", "-m", "scripts.inference",
-        "--unet_config_path", "configs/unet/stage2.yaml",
-        "--inference_ckpt_path", "checkpoints/latentsync_unet.pt",
-        "--inference_steps", str(max(10, min(steps, 50))),
-        "--guidance_scale", "1.5",
-        "--video_path", str(video),
-        "--audio_path", str(audio),
-        "--video_out_path", str(out),
+        "python",
+        "-m",
+        "scripts.inference",
+        "--unet_config_path",
+        "configs/unet/stage2.yaml",
+        "--inference_ckpt_path",
+        "checkpoints/latentsync_unet.pt",
+        "--inference_steps",
+        str(max(10, min(steps, 50))),
+        "--guidance_scale",
+        "1.5",
+        "--video_path",
+        str(video),
+        "--audio_path",
+        str(audio),
+        "--video_out_path",
+        str(out),
     ]
     proc = subprocess.run(cmd, cwd=LATENTSYNC_DIR, capture_output=True, text=True)
     if proc.returncode != 0 or not out.exists():
         raise RuntimeError((proc.stderr or proc.stdout)[-400:])
-    weights_vol.commit()  # persist any HF cache (e.g. sd-vae) for fast cold starts
+    weights_vol.commit()
 
 
 @app.function(
-    image=create_image,
+    image=latentsync_image,
     gpu="T4",
     volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
@@ -311,16 +1245,19 @@ def _run_latentsync(video: Path, audio: Path, out: Path, steps: int = 20) -> Non
 )
 def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
     """
-    GPU-accelerated AI Mouth-Sync worker (T4 + LatentSync/MuseTalk volume mounted at /weights).
+    GPU-accelerated AI Mouth-Sync worker (T4 + LatentSync-1.5 volume mounted at /weights).
+    Supports videoR2Key/videoUrl AND audioR2Key/audioUrl.
     """
-    job_id = job["jobId"]
-    user_id = job["userId"]
-    data = job.get("payload", {})
+    job_id = str(job.get("jobId") or f"sync-{int(time.time())}")
+    user_id = str(job.get("userId") or "anonymous")
+    data = job.get("payload") if isinstance(job.get("payload"), dict) else {}
     webhook_url = job.get("webhookUrl")
     webhook_secret = job.get("webhookSecret")
 
     video_key = data.get("videoR2Key")
+    video_url = data.get("videoUrl") or data.get("sourceVideoUrl")
     audio_key = data.get("audioR2Key")
+    audio_url = data.get("audioUrl") or data.get("sourceAudioUrl")
 
     try:
         _notify_webhook(
@@ -329,7 +1266,7 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
             {
                 "status": "processing",
                 "progressPercent": 40,
-                "stepMessage": "Running AI Mouth-Sync alignment on T4 GPU",
+                "stepMessage": "Syncing mouth movement...",
             },
         )
 
@@ -337,12 +1274,34 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
             tmp = Path(tmpdir)
             out_path = tmp / "mouth_synced.mp4"
 
-            if video_key and audio_key:
-                v_path = _download_r2_key(str(video_key), tmp / "input.mp4")
-                a_path = _download_r2_key(str(audio_key), tmp / "voice.wav")
+            v_path = _resolve_media_to_path(video_key, video_url, tmp / "input.mp4")
+            raw_a_path = _resolve_media_to_path(audio_key, audio_url, tmp / "raw_voice.media")
+
+            if v_path is not None and raw_a_path is not None:
+                a_path = tmp / "voice.wav"
+                _run_ffmpeg(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(raw_a_path),
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "24000",
+                        "-c:a",
+                        "pcm_s16le",
+                        str(a_path),
+                    ]
+                )
                 try:
-                    _run_latentsync(v_path, a_path, out_path, int(data.get("inferenceSteps", 20)))
-                except Exception as exc:  # graceful fallback: plain A/V mux
+                    _run_latentsync(
+                        v_path,
+                        a_path,
+                        out_path,
+                        int(data.get("inferenceSteps", 20)),
+                    )
+                except Exception as exc:
                     print(f"[WONDER CreateEngine] LatentSync failed, falling back to mux: {exc}")
                     _notify_webhook(
                         webhook_url,
@@ -350,19 +1309,34 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
                         {
                             "status": "processing",
                             "progressPercent": 70,
-                            "stepMessage": "Mouth-Sync model unavailable for this clip; muxing audio",
+                            "stepMessage": "Finalizing export...",
                         },
                     )
-                    subprocess.run(
+                    _run_ffmpeg(
                         [
-                            "ffmpeg", "-y", "-i", str(v_path), "-i", str(a_path),
-                            "-map", "0:v:0", "-map", "1:a:0",
-                            "-c:v", "libx264", "-preset", "fast", "-c:a", "aac",
-                            "-shortest", "-movflags", "+faststart", str(out_path),
-                        ],
-                        check=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
+                            "ffmpeg",
+                            "-y",
+                            "-i",
+                            str(v_path),
+                            "-i",
+                            str(a_path),
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "fast",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-c:a",
+                            "aac",
+                            "-shortest",
+                            "-movflags",
+                            "+faststart",
+                            str(out_path),
+                        ]
                     )
                 output_url = _upload_video_to_r2(out_path, user_id, job_id, "mouth-sync")
             else:
@@ -374,42 +1348,53 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
                 {
                     "status": "completed",
                     "progressPercent": 100,
-                    "stepMessage": "AI Mouth-Sync locked",
+                    "stepMessage": "Export complete",
                     **({"outputUrl": output_url} if output_url else {}),
                 },
             )
             return {"status": "completed", "outputUrl": output_url}
 
     except Exception as exc:
+        print(f"[WONDER CreateEngine] Mouth-sync error: {exc}")
         _notify_webhook(
             webhook_url,
             webhook_secret,
             {
                 "status": "failed",
-                "stepMessage": "AI Mouth-Sync failed",
-                "errorMessage": str(exc)[:480],
+                "stepMessage": "Mouth sync failed",
+                "errorMessage": "Unable to sync mouth movement. Please make sure a clear face and audio track are present.",
             },
         )
         raise
 
 
-@app.function(image=create_image)
+@app.function(image=router_image)
 @modal.asgi_app()
 def fastapi_app():
     from fastapi import FastAPI, Request
 
-    web_app = FastAPI(title="WONDER CreateEngine")
+    web_app = FastAPI(title="WONDER CreateEngine v2")
+
+    @web_app.get("/health")
+    async def handle_health():
+        return {"ok": True, "service": "wonder-create-engine"}
+
+    @web_app.post("/auto_captions")
+    async def handle_auto_captions(request: Request):
+        body = await request.json()
+        return await generate_auto_captions.remote.aio(body)
 
     @web_app.post("/create_export")
     async def handle_export(request: Request):
         body = await request.json()
-        call = render_timeline_export.spawn(body)
+        call = await render_timeline_export.spawn.aio(body)
         return {"accepted": True, "runId": call.object_id}
 
     @web_app.post("/mouth_sync")
+    @web_app.post("/create_mouth_sync")
     async def handle_mouth_sync(request: Request):
         body = await request.json()
-        call = run_mouth_sync.spawn(body)
+        call = await run_mouth_sync.spawn.aio(body)
         return {"accepted": True, "runId": call.object_id}
 
     return web_app

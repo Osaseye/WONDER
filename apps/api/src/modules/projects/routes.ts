@@ -1,30 +1,81 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
 
-const clipSchema = z.object({
-  id: z.string(),
-  segmentId: z.string(),
-  assetId: z.string().uuid().optional(),
-  clipTitle: z.string(),
-  color: z.string(),
-  startSec: z.number().nonnegative().default(0),
-  durationSec: z.number().positive().default(1),
-  stopped: z.boolean().optional(),
-  overlaid: z.boolean().optional(),
-});
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const timelineSchema = z.object({
-  aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
-  resolution: z.enum(['1080p', '4K']).default('1080p'),
-  mouthSynced: z.boolean().default(false),
-  videoLane1: z.array(clipSchema).default([]),
-  videoLane2: z.array(clipSchema).default([]),
-  audioLane1: z.array(clipSchema).default([]),
-  audioLane2: z.array(clipSchema).default([]),
-});
+type AdminClient = NonNullable<ReturnType<typeof getSupabaseAdmin>>;
+
+function cleanOptionalString(val: string | null | undefined): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Batch-resolve owned asset UUIDs in `public.assets` to their Cloudflare R2 object keys.
+ */
+async function resolveOwnedAssetR2Keys(
+  supabase: AdminClient | null,
+  userId: string,
+  assetIds: Array<string | null | undefined>
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (!supabase) return result;
+
+  const uniqueValidIds = Array.from(
+    new Set(
+      assetIds
+        .map((id) => cleanOptionalString(id))
+        .filter((id): id is string => Boolean(id && UUID_REGEX.test(id)))
+    )
+  );
+
+  if (uniqueValidIds.length === 0) return result;
+
+  const { data: rows } = await supabase
+    .from('assets')
+    .select('id, r2_key')
+    .in('id', uniqueValidIds)
+    .eq('user_id', userId);
+
+  for (const row of rows ?? []) {
+    if (typeof row.id === 'string' && typeof row.r2_key === 'string' && row.r2_key) {
+      result.set(row.id, row.r2_key);
+    }
+  }
+  return result;
+}
+
+const clipSchema = z
+  .object({
+    id: z.string(),
+    segmentId: z.string(),
+    assetId: z.string().uuid().optional(),
+    clipTitle: z.string(),
+    color: z.string(),
+    startSec: z.number().nonnegative().default(0),
+    durationSec: z.number().positive().default(1),
+    stopped: z.boolean().optional(),
+    overlaid: z.boolean().optional(),
+  })
+  .passthrough();
+
+const timelineSchema = z
+  .object({
+    aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
+    resolution: z.enum(['1080p', '4K']).default('1080p'),
+    mouthSynced: z.boolean().default(false),
+    videoLane1: z.array(clipSchema).default([]),
+    videoLane2: z.array(clipSchema).default([]),
+    audioLane1: z.array(clipSchema).default([]),
+    audioLane2: z.array(clipSchema).default([]),
+  })
+  .passthrough();
 
 const createProjectSchema = z.object({
   title: z.string().min(1).max(120).default('Untitled WONDER Project'),
@@ -37,6 +88,93 @@ const updateProjectSchema = z.object({
   activeStudio: z.enum(['overview', 'voice', 'visual', 'create']).optional(),
   timeline: timelineSchema.optional(),
 });
+
+const mouthSyncPayloadSchema = z
+  .object({
+    videoAssetId: z.string().nullable().optional(),
+    videoR2Key: z.string().nullable().optional(),
+    videoUrl: z.string().nullable().optional(),
+    audioAssetId: z.string().nullable().optional(),
+    audioR2Key: z.string().nullable().optional(),
+    audioUrl: z.string().nullable().optional(),
+    inferenceSteps: z.number().int().min(1).max(100).optional(),
+  })
+  .passthrough();
+
+const videoSegmentSchema = z
+  .object({
+    segmentId: z.string().default(() => crypto.randomUUID()),
+    title: z.string().default('Video Clip'),
+    color: z.string().default('#18181B'),
+    sourceUrl: z.string().nullable().optional(),
+    r2Key: z.string().nullable().optional(),
+    assetId: z.string().nullable().optional(),
+    sourceDurationSec: z.number().nonnegative().optional(),
+    trimIn: z.number().nonnegative().default(0),
+    trimOut: z.number().positive().default(5),
+    timelineStartSec: z.number().nonnegative().default(0),
+    layoutMode: z.enum(['cutaway', 'pip']).optional(),
+  })
+  .passthrough();
+
+const audioSegmentSchema = z
+  .object({
+    segmentId: z.string().default(() => crypto.randomUUID()),
+    title: z.string().default('Audio Clip'),
+    color: z.string().default('#18181B'),
+    sourceUrl: z.string().nullable().optional(),
+    r2Key: z.string().nullable().optional(),
+    assetId: z.string().nullable().optional(),
+    sourceDurationSec: z.number().nonnegative().optional(),
+    trimIn: z.number().nonnegative().default(0),
+    trimOut: z.number().positive().default(5),
+    timelineStartSec: z.number().nonnegative().default(0),
+    volume: z.number().min(0).max(200).default(1),
+    muted: z.boolean().optional(),
+    duckUnderA1: z.boolean().optional(),
+  })
+  .passthrough();
+
+const captionCueSchema = z.object({
+  id: z.string().default(() => `cap-${crypto.randomUUID().slice(0, 6)}`),
+  startSec: z.number().nonnegative(),
+  endSec: z.number().nonnegative(),
+  text: z.string(),
+});
+
+const exportPayloadSchema = z
+  .object({
+    aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
+    resolution: z.enum(['1080p', '4K']).default('1080p'),
+    v2LayoutMode: z.enum(['cutaway', 'pip']).default('cutaway'),
+    v1Segments: z.array(videoSegmentSchema).default([]),
+    v2Segments: z.array(videoSegmentSchema).default([]),
+    a1Segments: z.array(audioSegmentSchema).default([]),
+    a2Segments: z.array(audioSegmentSchema).default([]),
+    burnCaptions: z.boolean().default(false),
+    captions: z.array(captionCueSchema).default([]),
+    muteV1Audio: z.boolean().optional(),
+    videoR2Keys: z.array(z.string()).optional(),
+    audioR2Keys: z.array(z.string()).optional(),
+    videoAssetIds: z.array(z.string()).optional(),
+    audioAssetIds: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
+const autoCaptionsSchema = z.object({
+  audioAssetId: z.string().nullable().optional(),
+  audioR2Key: z.string().nullable().optional(),
+  audioUrl: z.string().nullable().optional(),
+  videoAssetId: z.string().nullable().optional(),
+  videoR2Key: z.string().nullable().optional(),
+  videoUrl: z.string().nullable().optional(),
+});
+
+const DEV_FALLBACK_CAPTIONS = [
+  { id: 'cap-0', startSec: 0.2, endSec: 2.1, text: 'Built in Lagos for global creators.' },
+  { id: 'cap-1', startSec: 2.25, endSec: 4.4, text: 'Every voice, frame, and cut in sync.' },
+  { id: 'cap-2', startSec: 4.55, endSec: 6.8, text: 'Ready to publish in crisp HD.' },
+];
 
 export async function projectRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -108,6 +246,86 @@ export async function projectRoutes(app: FastifyInstance) {
     return reply.status(201).send({ project: data });
   });
 
+  // 1-Click Auto-Captions via Modal Faster-Whisper (`POST /api/v1/projects/auto-captions`)
+  app.post('/auto-captions', { preHandler: [requireAuth] }, async (request, reply) => {
+    const parsed = autoCaptionsSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Invalid auto-captions payload',
+        issues: parsed.error.issues,
+      });
+    }
+
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    const keyMap = await resolveOwnedAssetR2Keys(supabase, user.id, [
+      parsed.data.audioAssetId,
+      parsed.data.videoAssetId,
+    ]);
+
+    const audioAssetId = cleanOptionalString(parsed.data.audioAssetId);
+    const videoAssetId = cleanOptionalString(parsed.data.videoAssetId);
+
+    const audioR2Key =
+      cleanOptionalString(parsed.data.audioR2Key) ??
+      (audioAssetId ? keyMap.get(audioAssetId) : undefined);
+    const videoR2Key =
+      cleanOptionalString(parsed.data.videoR2Key) ??
+      (videoAssetId ? keyMap.get(videoAssetId) : undefined);
+    const audioUrl = cleanOptionalString(parsed.data.audioUrl);
+    const videoUrl = cleanOptionalString(parsed.data.videoUrl);
+
+    const modalBaseUrl = env.MODAL_CREATE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
+    const hasMediaSource = Boolean(audioR2Key || audioUrl || videoR2Key || videoUrl);
+
+    if (env.INFERENCE_PROVIDER !== 'modal' || !modalBaseUrl || !hasMediaSource) {
+      return { captions: DEV_FALLBACK_CAPTIONS };
+    }
+
+    const res = await fetch(`${modalBaseUrl.replace(/\/$/, '')}/auto_captions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(env.MODAL_AUTH_TOKEN ? { Authorization: `Bearer ${env.MODAL_AUTH_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({
+        ...(audioR2Key ? { audioR2Key } : {}),
+        ...(audioUrl ? { audioUrl } : {}),
+        ...(videoR2Key ? { videoR2Key } : {}),
+        ...(videoUrl ? { videoUrl } : {}),
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => res.statusText);
+      return reply.status(502).send({
+        error: `Auto-captions worker error (${res.status})`,
+        details: errText.slice(0, 400),
+      });
+    }
+
+    const data = (await res.json().catch(() => ({}))) as {
+      captions?: Array<{
+        id?: string;
+        startSec?: number;
+        endSec?: number;
+        text?: string;
+      }>;
+    };
+
+    const captions = (Array.isArray(data.captions) ? data.captions : [])
+      .map((cue, idx) => ({
+        id: typeof cue.id === 'string' && cue.id.trim() ? cue.id.trim() : `cap-${idx}`,
+        startSec: Number(cue.startSec ?? 0),
+        endSec: Number(cue.endSec ?? 0),
+        text: String(cue.text ?? '').trim(),
+      }))
+      .filter((cue) => cue.text.length > 0 && Number.isFinite(cue.startSec) && Number.isFinite(cue.endSec));
+
+    return { captions };
+  });
+
   app.patch('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const parsed = updateProjectSchema.safeParse(request.body ?? {});
@@ -141,15 +359,52 @@ export async function projectRoutes(app: FastifyInstance) {
   });
 
   // Trigger AI Mouth-Sync job on a Create Studio project
+  // Note: `public.jobs` check constraint requires `type = 'mouth_sync'` (which dispatches to `/mouth_sync` on `wonder-create-engine`).
   app.post('/:id/mouth-sync', { preHandler: [requireAuth] }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    const parsed = mouthSyncPayloadSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Invalid mouth-sync payload',
+        issues: parsed.error.issues,
+      });
+    }
+
     const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+
+    const videoAssetId = cleanOptionalString(parsed.data.videoAssetId);
+    const audioAssetId = cleanOptionalString(parsed.data.audioAssetId);
+
+    const keyMap = await resolveOwnedAssetR2Keys(supabase, user.id, [
+      videoAssetId,
+      audioAssetId,
+    ]);
+
+    const videoR2Key =
+      cleanOptionalString(parsed.data.videoR2Key) ??
+      (videoAssetId ? keyMap.get(videoAssetId) : undefined);
+    const audioR2Key =
+      cleanOptionalString(parsed.data.audioR2Key) ??
+      (audioAssetId ? keyMap.get(audioAssetId) : undefined);
+    const videoUrl = cleanOptionalString(parsed.data.videoUrl);
+    const audioUrl = cleanOptionalString(parsed.data.audioUrl);
 
     const job = await createAndDispatchJob({
       userId: user.id,
-      projectId: id,
+      projectId: UUID_REGEX.test(id) ? id : null,
       type: 'mouth_sync',
-      inputPayload: (request.body as Record<string, unknown>) ?? {},
+      inputPayload: {
+        ...(videoAssetId ? { videoAssetId } : {}),
+        ...(videoR2Key ? { videoR2Key } : {}),
+        ...(videoUrl ? { videoUrl } : {}),
+        ...(audioAssetId ? { audioAssetId } : {}),
+        ...(audioR2Key ? { audioR2Key } : {}),
+        ...(audioUrl ? { audioUrl } : {}),
+        ...(parsed.data.inferenceSteps !== undefined
+          ? { inferenceSteps: parsed.data.inferenceSteps }
+          : {}),
+      },
     });
 
     return reply.status(202).send({ job });
@@ -158,14 +413,118 @@ export async function projectRoutes(app: FastifyInstance) {
   // Trigger FFmpeg final render/export job on a Create Studio project
   app.post('/:id/export', { preHandler: [requireAuth] }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    const parsed = exportPayloadSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: 'Invalid export payload',
+        issues: parsed.error.issues,
+      });
+    }
+
     const user = request.authUser!;
-    const body = (request.body as Record<string, unknown>) ?? {};
+    const supabase = getSupabaseAdmin();
+    const data = parsed.data;
+
+    const allSegmentAssetIds: Array<string | null | undefined> = [
+      ...data.v1Segments.map((s) => s.assetId),
+      ...data.v2Segments.map((s) => s.assetId),
+      ...data.a1Segments.map((s) => s.assetId),
+      ...data.a2Segments.map((s) => s.assetId),
+      ...(data.videoAssetIds ?? []),
+      ...(data.audioAssetIds ?? []),
+    ];
+
+    const keyMap = await resolveOwnedAssetR2Keys(supabase, user.id, allSegmentAssetIds);
+
+    const resolveVideoSeg = (seg: z.infer<typeof videoSegmentSchema>) => {
+      const assetId = cleanOptionalString(seg.assetId);
+      const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
+      const sourceUrl = cleanOptionalString(seg.sourceUrl);
+      const { thumbnails: _omitThumbs, ...rest } = seg as Record<string, unknown>;
+      void _omitThumbs;
+      return {
+        ...rest,
+        ...(assetId ? { assetId } : {}),
+        ...(r2Key ? { r2Key } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+      };
+    };
+
+    const resolveAudioSeg = (seg: z.infer<typeof audioSegmentSchema>) => {
+      const assetId = cleanOptionalString(seg.assetId);
+      const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
+      const sourceUrl = cleanOptionalString(seg.sourceUrl);
+      const { waveformPeaks: _omitPeaks, ...rest } = seg as Record<string, unknown>;
+      void _omitPeaks;
+      return {
+        ...rest,
+        ...(assetId ? { assetId } : {}),
+        ...(r2Key ? { r2Key } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+      };
+    };
+
+    const v1Segments = data.v1Segments.map(resolveVideoSeg);
+    const v2Segments = data.v2Segments.map(resolveVideoSeg);
+    const a1Segments = data.a1Segments.map(resolveAudioSeg);
+    const a2Segments = data.a2Segments.map(resolveAudioSeg);
+
+    const legacyVideoR2Keys = [
+      ...(data.videoR2Keys ?? []),
+      ...(data.videoAssetIds ?? [])
+        .map((aid) => keyMap.get(aid))
+        .filter((k): k is string => Boolean(k)),
+    ];
+    const legacyAudioR2Keys = [
+      ...(data.audioR2Keys ?? []),
+      ...(data.audioAssetIds ?? [])
+        .map((aid) => keyMap.get(aid))
+        .filter((k): k is string => Boolean(k)),
+    ];
+
+    const validProjectId = UUID_REGEX.test(id) ? id : null;
+
+    if (supabase && validProjectId) {
+      await supabase
+        .from('projects')
+        .update({
+          timeline: {
+            aspectRatio: data.aspectRatio,
+            resolution: data.resolution,
+            v2LayoutMode: data.v2LayoutMode,
+            v1Segments,
+            v2Segments,
+            a1Segments,
+            a2Segments,
+            burnCaptions: data.burnCaptions,
+            captions: data.captions,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', validProjectId)
+        .eq('user_id', user.id);
+    }
+
+    const inputPayload: Record<string, unknown> = {
+      aspectRatio: data.aspectRatio,
+      resolution: data.resolution,
+      v2LayoutMode: data.v2LayoutMode,
+      v1Segments,
+      v2Segments,
+      a1Segments,
+      a2Segments,
+      burnCaptions: data.burnCaptions,
+      captions: data.captions,
+      ...(data.muteV1Audio !== undefined ? { muteV1Audio: data.muteV1Audio } : {}),
+      ...(legacyVideoR2Keys.length > 0 ? { videoR2Keys: legacyVideoR2Keys } : {}),
+      ...(legacyAudioR2Keys.length > 0 ? { audioR2Keys: legacyAudioR2Keys } : {}),
+    };
 
     const job = await createAndDispatchJob({
       userId: user.id,
-      projectId: id,
+      projectId: validProjectId,
       type: 'create_export',
-      inputPayload: body,
+      inputPayload,
     });
 
     return reply.status(202).send({ job });

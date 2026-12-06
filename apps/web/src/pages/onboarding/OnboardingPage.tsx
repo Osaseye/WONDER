@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import { wonderApi } from '@/services/api';
+import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
 
 const ROLES = [
   'Solo Creator',
@@ -48,6 +49,7 @@ const TONES = [
 ] as const;
 
 const TOTAL_STEPS = 4;
+const MAX_CLONE_RECORD_SECONDS = 60;
 
 export const OnboardingPage: React.FC = () => {
   const navigate = useNavigate();
@@ -68,26 +70,84 @@ export const OnboardingPage: React.FC = () => {
   const [consentWatermark, setConsentWatermark] = useState(false);
 
   // Step 4 (optional voice sample)
+  const [voiceName, setVoiceName] = useState('');
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordedClip, setRecordedClip] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [sampleFileObj, setSampleFileObj] = useState<File | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wavRecorderRef = useRef<WavRecorderSession | null>(null);
+
+  const samplePreviewUrl = useMemo(
+    () => (sampleFileObj ? URL.createObjectURL(sampleFileObj) : null),
+    [sampleFileObj]
+  );
+
+  useEffect(() => {
+    if (!samplePreviewUrl) return;
+    return () => URL.revokeObjectURL(samplePreviewUrl);
+  }, [samplePreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      wavRecorderRef.current?.cancel();
+    };
+  }, []);
+
+  const stopMicRecording = useCallback(async (): Promise<File | null> => {
+    setRecording(false);
+    const session = wavRecorderRef.current;
+    wavRecorderRef.current = null;
+    if (!session) return null;
+    try {
+      const recordedFile = await session.stop();
+      setSampleFileObj(recordedFile);
+      setUploadedFileName(recordedFile.name);
+      setRecordedClip(true);
+      return recordedFile;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const startMicRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast('Microphone unavailable', {
+        description: 'Upload a WAV or MP3 reference clip instead.',
+      });
+      return;
+    }
+    try {
+      wavRecorderRef.current?.cancel();
+      const session = await startStudioWavRecording();
+      wavRecorderRef.current = session;
+      setUploadedFileName(null);
+      setSampleFileObj(null);
+      setRecordedClip(false);
+      setRecordSeconds(0);
+      setRecording(true);
+    } catch {
+      toast('Microphone permission denied', {
+        description: 'Allow mic access or upload an audio clip instead.',
+      });
+    }
+  };
 
   useEffect(() => {
     if (!recording) return;
+    let elapsed = 0;
     const id = window.setInterval(() => {
-      setRecordSeconds((prev) => {
-        if (prev >= 10) {
-          setRecording(false);
-          setRecordedClip(true);
-          return 10;
-        }
-        return prev + 1;
-      });
+      elapsed += 1;
+      setRecordSeconds(elapsed);
+      if (elapsed >= MAX_CLONE_RECORD_SECONDS) {
+        window.clearInterval(id);
+        void stopMicRecording();
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [recording]);
+  }, [recording, stopMicRecording]);
 
   const toggleMulti = (
     value: string,
@@ -107,15 +167,35 @@ export const OnboardingPage: React.FC = () => {
     (step === 3 && consentClones && consentWatermark) ||
     step === 4;
 
-  const finishOnboarding = (skippedSample = false) => {
+  const finishOnboarding = async (skippedSample = false) => {
+    if (finishing) return;
+    setFinishing(true);
+
+    let fileToClone: File | null = null;
+    if (skippedSample) {
+      if (wavRecorderRef.current) {
+        wavRecorderRef.current.cancel();
+        wavRecorderRef.current = null;
+        setRecording(false);
+      }
+    } else {
+      fileToClone = sampleFileObj;
+      if (recording || wavRecorderRef.current) {
+        const flushed = await stopMicRecording();
+        if (flushed) {
+          fileToClone = flushed;
+        }
+      }
+    }
+
     const profile = {
       role,
       goals,
       languages,
       tone,
       consentAcceptedAt: new Date().toISOString(),
-      hasVoiceSample: !skippedSample && (recordedClip || Boolean(uploadedFileName)),
-      uploadedFileName: skippedSample ? null : uploadedFileName,
+      hasVoiceSample: !skippedSample && Boolean(fileToClone),
+      uploadedFileName: skippedSample ? null : (fileToClone?.name ?? uploadedFileName),
     };
 
     try {
@@ -135,6 +215,22 @@ export const OnboardingPage: React.FC = () => {
         // Non-blocking fallback when browsing without an active session
       });
 
+    if (!skippedSample && fileToClone) {
+      toast.success('Workspace ready', {
+        description: 'Your Voice Studio defaults are set — saving your voice profile now.',
+      });
+      navigate('/studio', {
+        state: {
+          pendingVoiceClone: {
+            name: voiceName.trim() || 'My Voice',
+            accent: languages[0] ?? 'Nigerian English',
+            file: fileToClone,
+          },
+        },
+      });
+      return;
+    }
+
     toast.success('Workspace ready', {
       description: 'Your Voice Studio defaults have been configured.',
     });
@@ -142,28 +238,16 @@ export const OnboardingPage: React.FC = () => {
   };
 
   const handleNext = () => {
-    if (!canProceed) return;
+    if (!canProceed || finishing) return;
     if (step < TOTAL_STEPS) {
       setStep((s) => s + 1);
     } else {
-      finishOnboarding(false);
+      void finishOnboarding(false);
     }
   };
 
   const handleBack = () => {
     if (step > 1) setStep((s) => s - 1);
-  };
-
-  const toggleRecording = () => {
-    if (recording) {
-      setRecording(false);
-      if (recordSeconds >= 2) setRecordedClip(true);
-    } else {
-      setUploadedFileName(null);
-      setRecordedClip(false);
-      setRecordSeconds(0);
-      setRecording(true);
-    }
   };
 
   return (
@@ -418,25 +502,57 @@ export const OnboardingPage: React.FC = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={reduce ? undefined : { opacity: 0, y: -10 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                className="space-y-6"
+                className="space-y-5"
               >
                 <div>
                   <div className="font-mono text-xs uppercase tracking-[0.14em] text-ink-muted mb-2">
-                    Optional · 10 Seconds
+                    Optional · 10–30 Seconds
                   </div>
                   <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.035em] text-ink leading-tight mb-1.5">
                     Create your personal voice profile.
                   </h1>
                   <p className="text-sm text-ink-secondary">
-                    Record a quick 10-second reference clip or upload clean audio. You can also skip and do this anytime in Voice Studio.
+                    Record a clear sample (10–30s recommended, up to 60s) or upload clean studio audio. You can also skip and do this anytime in Voice Studio.
                   </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="onboarding-voice-name"
+                    className="block text-xs font-medium text-ink"
+                  >
+                    Voice profile name
+                  </label>
+                  <input
+                    id="onboarding-voice-name"
+                    type="text"
+                    value={voiceName}
+                    onChange={(e) => setVoiceName(e.target.value)}
+                    placeholder="e.g., My Studio Voice"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-line-strong text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:border-ink focus:ring-1 focus:ring-ink"
+                  />
+                </div>
+
+                <div className="p-3.5 rounded-2xl border border-line bg-canvas-recessed/50 space-y-1">
+                  <div className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-muted">
+                    Suggested 15s Calibration Script (Read Aloud Naturally)
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-ink leading-relaxed">
+                    “Good morning from Lagos! Today I’m setting up my studio voice on WONDER — speaking clearly with my natural rhythm, warmth, and everyday expression from start to finish.”
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={toggleRecording}
-                    className={`flex-1 py-3.5 px-5 rounded-full text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 ${
+                    onClick={() => {
+                      if (recording) {
+                        void stopMicRecording();
+                      } else {
+                        void startMicRecording();
+                      }
+                    }}
+                    className={`flex-1 py-3 px-5 rounded-full text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 ${
                       recording
                         ? 'bg-ink text-white'
                         : 'bg-white hover:bg-canvas-recessed text-ink border border-line-strong'
@@ -446,13 +562,13 @@ export const OnboardingPage: React.FC = () => {
                       <>
                         <Stop weight="fill" className="w-4 h-4" />
                         <span className="font-mono tabular-nums">
-                          Recording · 00:{String(recordSeconds).padStart(2, '0')} / 00:10
+                          {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, '0')} / 1:00
                         </span>
                       </>
                     ) : (
                       <>
                         <Microphone weight="bold" className="w-4 h-4" />
-                        <span>{recordedClip ? 'Re-record 10s sample' : 'Record 10s sample'}</span>
+                        <span>{recordedClip ? 'Re-record sample' : 'Record voice sample'}</span>
                       </>
                     )}
                   </button>
@@ -465,9 +581,14 @@ export const OnboardingPage: React.FC = () => {
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) {
-                        setRecording(false);
+                        if (wavRecorderRef.current) {
+                          wavRecorderRef.current.cancel();
+                          wavRecorderRef.current = null;
+                          setRecording(false);
+                        }
                         setRecordedClip(false);
                         setUploadedFileName(file.name);
+                        setSampleFileObj(file);
                       }
                     }}
                   />
@@ -475,7 +596,7 @@ export const OnboardingPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="py-3.5 px-5 rounded-full bg-white hover:bg-canvas-recessed text-ink border border-line-strong text-sm font-medium transition-colors tactile-press flex items-center justify-center gap-2"
+                    className="py-3 px-5 rounded-full bg-white hover:bg-canvas-recessed text-ink border border-line-strong text-sm font-medium transition-colors tactile-press flex items-center justify-center gap-2"
                   >
                     <UploadSimple weight="bold" className="w-4 h-4" />
                     <span>Upload audio</span>
@@ -483,14 +604,21 @@ export const OnboardingPage: React.FC = () => {
                 </div>
 
                 {(recordedClip || uploadedFileName) && (
-                  <div className="flex items-center justify-between py-3 px-4 border-y border-line text-xs">
-                    <span className="inline-flex items-center gap-2 font-medium text-ink">
-                      <Check weight="bold" className="w-3.5 h-3.5" />
-                      {uploadedFileName
-                        ? `Uploaded: ${uploadedFileName}`
-                        : `Captured ${recordSeconds}s reference sample`}
-                    </span>
-                    <span className="font-mono text-ink-muted">READY</span>
+                  <div className="py-3 border-y border-line space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-2 font-medium text-ink truncate">
+                        <Check weight="bold" className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {uploadedFileName
+                            ? `Ready: ${uploadedFileName}`
+                            : `Captured ${recordSeconds}s reference sample`}
+                        </span>
+                      </span>
+                      <span className="font-mono text-ink-muted shrink-0">READY</span>
+                    </div>
+                    {samplePreviewUrl && (
+                      <audio controls src={samplePreviewUrl} className="w-full h-9" />
+                    )}
                   </div>
                 )}
               </motion.div>
@@ -535,7 +663,7 @@ export const OnboardingPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={!canProceed}
+            disabled={!canProceed || finishing}
             onClick={handleNext}
             className="group inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 text-white text-sm font-semibold transition-colors tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
           >

@@ -174,7 +174,7 @@ export const PillarsSection: React.FC = () => {
               </div>
               <div className="flex items-center justify-between text-[11px] font-mono text-ink-muted px-1">
                 <span>Hover (or tap) preview to see Extra Reference Angles (1/4)</span>
-                <span>{visualMode === 'face' ? 'FaceEngine · 20t' : 'MotionEngine · 40t'}</span>
+                <span>{visualMode === 'face' ? 'Face Transfer · 20t' : 'Full-Body Transfer · 40t'}</span>
               </div>
             </div>
 
@@ -213,7 +213,7 @@ export const PillarsSection: React.FC = () => {
                   Create Studio
                 </h3>
                 <p className="text-base text-ink-secondary leading-relaxed">
-                  Edit directly on WONDER’s dual-ribbon curved V1 video &amp; A1 waveform timeline. Split, merge, switch between 16:9 / 9:16 / 1:1, run LatentSync-1.5 AI Mouth-Sync (15 tokens), and export 1080p or 4K MP4 masters.
+                  Edit directly on WONDER’s dual-ribbon curved V1 video &amp; A1 waveform timeline. Split, merge, switch between 16:9 / 9:16 / 1:1, run AI Mouth-Sync (15 tokens), and export 1080p or 4K MP4 masters.
                 </p>
               </div>
 
@@ -238,7 +238,7 @@ export const PillarsSection: React.FC = () => {
                 Timeline Editing &amp; Uploads · 0t (Free)
               </span>
               <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
-                LatentSync-1.5 AI Mouth-Sync · 15t
+                AI Mouth-Sync · 15t
               </span>
               <span className="px-3 py-1 rounded-full border border-line bg-canvas-recessed/50">
                 Master MP4 Export · 5t (1080p) / 15t (4K)

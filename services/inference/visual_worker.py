@@ -35,12 +35,18 @@ visual_image = (
         "scikit-image>=0.24.0",
         "imageio>=2.34.0",
         "imageio-ffmpeg>=0.5.1",
+        "ffmpeg-python>=0.2.0",
         "pyyaml>=6.0.1",
         "tqdm>=4.66.0",
         "tyro>=0.8.5",
         "rich>=13.7.0",
+        "onnx>=1.16.0",
         "onnxruntime-gpu>=1.18.0",
-        "albumentations>=1.4.0",
+        "einops>=0.8.0",
+        "pykalman>=0.9.7",
+        "lmdb>=1.5.1",
+        "matplotlib>=3.8.0",
+        "albumentations>=1.4.0,<2.0.0",
         "huggingface_hub>=0.26.0",
         "boto3>=1.35.0",
         "httpx>=0.27.0",
@@ -157,10 +163,6 @@ class VisualEngine:
         driving_key = data.get("drivingVideoR2Key")
         source_keys: list[str] = list(data.get("sourceR2Keys", []))
 
-        engine_label = (
-            "FaceEngine (LivePortrait)" if scope == "face" else "MotionEngine (Full Body)"
-        )
-
         try:
             _notify_webhook(
                 webhook_url,
@@ -168,7 +170,7 @@ class VisualEngine:
                 {
                     "status": "processing",
                     "progressPercent": 18,
-                    "stepMessage": f"Downloading {len(source_keys) or 1} source photo(s) & driving video from R2",
+                    "stepMessage": "Preparing your photo and video...",
                 },
             )
 
@@ -184,86 +186,91 @@ class VisualEngine:
                 driving_path = _download_r2_key(str(driving_key), tmp / "driving.mp4")
                 source_path: Path | None = None
                 for idx, skey in enumerate(source_keys[:4]):
-                    p = _download_r2_key(str(skey), tmp / f"source_{idx}.png")
+                    raw_ext = Path(str(skey)).suffix.lower()
+                    ext = raw_ext if raw_ext in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
+                    p = _download_r2_key(str(skey), tmp / f"source_{idx}{ext}")
                     if idx == 0:
                         source_path = p
 
-                rendered_raw: Path = driving_path
+                if not self.weights_ready:
+                    raise RuntimeError("Visual transfer weights are not mounted on volume")
+                if source_path is None:
+                    raise RuntimeError("Missing source photo for visual transfer")
 
-                if self.weights_ready and source_path is not None:
-                    if scope == "body":
-                        _notify_webhook(
-                            webhook_url,
-                            webhook_secret,
-                            {
-                                "status": "processing",
-                                "progressPercent": 32,
-                                "stepMessage": "Analyzing full-body subject & driving motion",
-                            },
-                        )
-                        _notify_webhook(
-                            webhook_url,
-                            webhook_secret,
-                            {
-                                "status": "processing",
-                                "progressPercent": 48,
-                                "stepMessage": "Running MotionEngine full-frame transfer on T4 GPU",
-                            },
-                        )
-                    else:
-                        _notify_webhook(
-                            webhook_url,
-                            webhook_secret,
-                            {
-                                "status": "processing",
-                                "progressPercent": 45,
-                                "stepMessage": f"Running {engine_label} LivePortrait inference on T4 GPU",
-                            },
-                        )
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 32,
+                        "stepMessage": "Analyzing subject and motion...",
+                    },
+                )
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 48,
+                        "stepMessage": "Generating visual transfer...",
+                    },
+                )
 
-                    lp_cmd = [
-                        "python",
-                        f"{LIVEPORTRAIT_DIR}/inference.py",
-                        "-s",
-                        str(source_path),
-                        "-d",
-                        str(driving_path),
-                        "-o",
-                        str(lp_out_dir),
+                lp_cmd = [
+                    "python",
+                    f"{LIVEPORTRAIT_DIR}/inference.py",
+                    "-s",
+                    str(source_path),
+                    "-d",
+                    str(driving_path),
+                    "-o",
+                    str(lp_out_dir),
+                ]
+                if scope == "body":
+                    lp_cmd += [
+                        "--flag-relative-motion",
+                        "--flag-paste-back",
+                        "--flag-do-crop",
+                        "--flag-stitching",
+                        "--source-max-dim",
+                        "1280",
+                        "--driving-multiplier",
+                        "1.0",
                     ]
-                    if scope == "body":
-                        lp_cmd += [
-                            "--flag-relative-motion",
-                            "--flag-paste-back",
-                            "--flag-do-crop",
-                            "--flag-stitching",
-                            "--source-max-dim",
-                            "1280",
-                            "--driving-multiplier",
-                            "1.0",
-                        ]
 
-                    lp_run = subprocess.run(
-                        lp_cmd,
-                        cwd=LIVEPORTRAIT_DIR,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                lp_run = subprocess.run(
+                    lp_cmd,
+                    cwd=LIVEPORTRAIT_DIR,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if lp_run.returncode != 0:
+                    print(
+                        f"[WONDER VisualEngine] LivePortrait failed (rc={lp_run.returncode}):\n"
+                        f"STDOUT:\n{lp_run.stdout[-1500:]}\n"
+                        f"STDERR:\n{lp_run.stderr[-2500:]}"
                     )
-                    if lp_run.returncode == 0:
-                        # Pick the generated non-concat MP4 produced by LivePortrait
-                        candidates = [
-                            p
-                            for p in lp_out_dir.glob("*.mp4")
-                            if "concat" not in p.name.lower()
-                        ]
-                        if candidates:
-                            rendered_raw = candidates[0]
-                    else:
-                        print(
-                            f"[WONDER VisualEngine] LivePortrait fallback warning: "
-                            f"{lp_run.stderr[-600:]}"
-                        )
+                    raise RuntimeError(
+                        "Unable to process face transfer. Make sure a clear face is visible in both photo and video."
+                    )
+
+                # Pick the generated non-concat MP4 produced by LivePortrait
+                candidates = [
+                    p
+                    for p in lp_out_dir.glob("*.mp4")
+                    if "concat" not in p.name.lower()
+                ]
+                if not candidates:
+                    print(
+                        f"[WONDER VisualEngine] LivePortrait produced no output MP4.\n"
+                        f"STDOUT:\n{lp_run.stdout[-1500:]}\n"
+                        f"STDERR:\n{lp_run.stderr[-1500:]}"
+                    )
+                    raise RuntimeError(
+                        "Unable to process face transfer. Make sure a clear face is visible in both photo and video."
+                    )
+                rendered_raw = candidates[0]
 
                 _notify_webhook(
                     webhook_url,
@@ -271,7 +278,7 @@ class VisualEngine:
                     {
                         "status": "processing",
                         "progressPercent": 82,
-                        "stepMessage": f"Encoding {resolution} master MP4 & uploading to Cloudflare R2",
+                        "stepMessage": "Finalizing your video...",
                     },
                 )
 
@@ -280,19 +287,13 @@ class VisualEngine:
                     "-y",
                     "-i",
                     str(rendered_raw),
-                ]
-                if rendered_raw != driving_path:
-                    # Preserve original driving audio track when LivePortrait video is silent
-                    ffmpeg_cmd += [
-                        "-i",
-                        str(driving_path),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "1:a:0?",
-                        "-shortest",
-                    ]
-                ffmpeg_cmd += [
+                    "-i",
+                    str(driving_path),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0?",
+                    "-shortest",
                     "-vf",
                     f"scale=-2:{height},fps=30,format=yuv420p",
                     "-c:v",
@@ -325,7 +326,7 @@ class VisualEngine:
                     {
                         "status": "completed",
                         "progressPercent": 100,
-                        "stepMessage": f"{engine_label} render complete",
+                        "stepMessage": "Visual transfer complete",
                         "outputUrl": output_url,
                     },
                 )
@@ -337,13 +338,14 @@ class VisualEngine:
                 }
 
         except Exception as exc:
+            print(f"[WONDER VisualEngine] Transfer error: {exc}")
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "failed",
-                    "stepMessage": f"{engine_label} failed",
-                    "errorMessage": str(exc)[:480],
+                    "stepMessage": "Visual transfer failed",
+                    "errorMessage": "Unable to process face transfer. Make sure a clear face is visible in both photo and video.",
                 },
             )
             raise
@@ -359,13 +361,13 @@ def fastapi_app():
     @web_app.post("/visual_face")
     async def handle_face(request: Request):
         body = await request.json()
-        call = VisualEngine().render_transfer.spawn(body, "face")
+        call = await VisualEngine().render_transfer.spawn.aio(body, "face")
         return {"accepted": True, "runId": call.object_id}
 
     @web_app.post("/visual_body")
     async def handle_body(request: Request):
         body = await request.json()
-        call = VisualEngine().render_transfer.spawn(body, "body")
+        call = await VisualEngine().render_transfer.spawn.aio(body, "body")
         return {"accepted": True, "runId": call.object_id}
 
     return web_app

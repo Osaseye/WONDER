@@ -153,13 +153,13 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         thumbnailUrl: activeSourcePreview,
         videoUrl: finalUrl,
       });
-      toast.success('GPU render complete', {
+      toast.success('Video ready', {
         description: `${scope === 'body' ? 'Full-body' : 'Face'} transfer finished in ${resolution}.`,
       });
     } else if (finished.status === 'failed') {
       setRendering(false);
       setActiveJobId(null);
-      toast.error('Visual render failed (tokens refunded)', {
+      toast.error('Video render failed (tokens refunded)', {
         description: finished.errorMessage ?? 'Please retry with clear lighting.',
       });
     }
@@ -211,7 +211,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           window.clearInterval(id);
           setRendering(false);
           setActiveJobId(null);
-          toast.error('Visual render failed (tokens refunded)', {
+          toast.error('Video render failed (tokens refunded)', {
             description: errMsg ?? 'Please retry with clear lighting.',
           });
         }
@@ -252,7 +252,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     const p = uploadFileToR2(file, { kind: 'image', originStudio: 'visual' })
       .then((asset) => {
         setSourceAssetId(asset.id);
-        toast.success('Primary source photo synced to R2');
+        toast.success('Source photo uploaded');
         return asset.id;
       })
       .catch(() => {
@@ -295,7 +295,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     const p = uploadFileToR2(file, { kind: 'video', originStudio: 'visual' })
       .then((asset) => {
         setDrivingAssetId(asset.id);
-        toast.success('Driving video synced to R2');
+        toast.success('Driving video uploaded');
         return asset.id;
       })
       .catch(() => null);
@@ -324,20 +324,16 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     let resolvedDrivingId = drivingAssetId;
 
     if (!resolvedSourceId && sourceUploadPromiseRef.current) {
-      setLocalStepMsg('Finishing source photo upload to Cloudflare R2...');
+      setLocalStepMsg('Uploading source photo...');
       resolvedSourceId = await sourceUploadPromiseRef.current;
     }
     if (!resolvedDrivingId && drivingUploadPromiseRef.current) {
-      setLocalStepMsg('Finishing driving video upload to Cloudflare R2...');
+      setLocalStepMsg('Uploading driving video...');
       resolvedDrivingId = await drivingUploadPromiseRef.current;
     }
 
     setLocalProgress(18);
-    setLocalStepMsg(
-      scope === 'body'
-        ? 'Queueing Full-Body MotionEngine on Modal T4 GPU...'
-        : 'Queueing FaceEngine (LivePortrait) on Modal T4 GPU...'
-    );
+    setLocalStepMsg('Preparing visual transfer...');
 
     // If real R2 asset IDs exist, dispatch real Modal GPU job + subscribe via Supabase Realtime WebSockets
     if (resolvedSourceId && resolvedDrivingId) {
@@ -357,7 +353,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       } catch (err) {
         setRendering(false);
         toast.error('Visual generation failed', {
-          description: err instanceof Error ? err.message : 'Unable to start GPU render.',
+          description: err instanceof Error ? err.message : 'Unable to start video render.',
         });
         return;
       }
@@ -488,7 +484,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                     <span className="font-semibold text-ink">
                       Source {scope === 'body' ? 'Body' : 'Face'} Photo
                     </span>{' '}
-                    and <span className="font-semibold text-ink">Driving Video</span> to render and watch a real MP4 from Modal T4 GPU right here.
+                    and <span className="font-semibold text-ink">Driving Video</span> to generate and watch your rendered video right here.
                   </p>
                 </div>
               )}
@@ -1016,8 +1012,8 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-ink">
                 {scope === 'body'
-                  ? 'Full-Body Capture Guide (MotionEngine)'
-                  : 'Face Capture Guide (LivePortrait)'}
+                  ? 'Full-Body Capture Guide'
+                  : 'Face Capture Guide'}
               </h3>
               <button
                 type="button"
@@ -1058,7 +1054,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   <li>
                     {scope === 'body'
                       ? 'Keep the speaker’s full body inside the frame from start to finish.'
-                      : 'Keep the speaker’s face & mouth clearly visible for accurate LivePortrait expression transfer.'}
+                      : 'Keep the speaker’s face & mouth clearly visible for accurate facial expression transfer.'}
                   </li>
                 </ul>
               </div>

@@ -13,6 +13,10 @@ const webhookSchema = z.object({
   errorMessage: z.string().max(500).optional(),
 });
 
+const renameJobSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+});
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -64,6 +68,64 @@ export async function jobRoutes(app: FastifyInstance) {
       return reply.status(404).send({ error: 'Job not found' });
     }
     return { job: data };
+  });
+
+  // Rename an owned creation / job record
+  app.patch('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID_REGEX.test(id)) {
+      return reply.status(400).send({ error: 'Invalid job ID' });
+    }
+
+    const parsed = renameJobSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'Invalid title', issues: parsed.error.issues });
+    }
+
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return {
+        job: {
+          id,
+          input_payload: { title: parsed.data.title },
+        },
+        mode: 'dev-fallback',
+      };
+    }
+
+    const { data: existing, error: fetchError } = await supabase
+      .from('jobs')
+      .select('id, input_payload')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .single();
+
+    if (fetchError || !existing) {
+      return reply.status(404).send({ error: 'Job not found' });
+    }
+
+    const mergedPayload = {
+      ...((existing.input_payload as Record<string, unknown> | null) ?? {}),
+      title: parsed.data.title,
+    };
+
+    const { data: updated, error: updateError } = await supabase
+      .from('jobs')
+      .update({
+        input_payload: mergedPayload,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .select('*')
+      .single();
+
+    if (updateError || !updated) {
+      return reply.status(500).send({ error: 'Failed to rename creation', details: updateError?.message });
+    }
+
+    return { job: updated };
   });
 
   // Delete an owned creation / job record

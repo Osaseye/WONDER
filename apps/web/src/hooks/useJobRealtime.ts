@@ -57,7 +57,7 @@ export function useJobRealtime(
         status: (row.status as LiveJobState['status']) ?? 'processing',
         progressPercent: row.progress_percent ?? row.progressPercent ?? 10,
         stepMessage:
-          row.step_message ?? row.stepMessage ?? 'Running on Modal GPU worker...',
+          row.step_message ?? row.stepMessage ?? 'Processing in studio...',
         outputUrl: row.output_url ?? row.outputUrl ?? null,
         errorMessage: row.error_message ?? row.errorMessage ?? null,
         transport,

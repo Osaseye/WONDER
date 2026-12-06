@@ -20,6 +20,8 @@ export interface StudioRender {
   createdAt: string;
   scriptText?: string;
   audioUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
   bars: number[];
 }
 
@@ -32,6 +34,8 @@ export interface VisualRender {
   createdAt: string;
   thumbnailUrl: string;
   videoUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
 }
 
 export interface OnboardingProfile {

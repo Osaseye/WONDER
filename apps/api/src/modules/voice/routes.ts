@@ -12,6 +12,7 @@ const ttsSchema = z.object({
   expressiveness: z.number().min(0).max(100).default(65),
   format: z.enum(['WAV 48kHz', 'MP3 320k']).default('WAV 48kHz'),
   projectId: z.string().uuid().optional(),
+  title: z.string().trim().max(120).optional(),
 });
 
 const cloneSchema = z.object({
@@ -26,6 +27,7 @@ const convertSchema = z.object({
   targetVoiceId: z.string().min(1),
   format: z.enum(['WAV 48kHz', 'MP3 320k']).default('WAV 48kHz'),
   projectId: z.string().uuid().optional(),
+  title: z.string().trim().max(120).optional(),
 });
 
 const UUID_REGEX =
@@ -122,12 +124,14 @@ export async function voiceRoutes(app: FastifyInstance) {
       user.id
     );
 
+    const { title, ...ttsData } = parsed.data;
     const job = await createAndDispatchJob({
       userId: user.id,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_tts',
       inputPayload: {
-        ...parsed.data,
+        ...ttsData,
+        ...(title ? { title } : {}),
         ...(referenceR2Key ? { referenceR2Key } : {}),
       },
     });
@@ -255,12 +259,14 @@ export async function voiceRoutes(app: FastifyInstance) {
       resolveVoiceReferenceR2Key(supabase, parsed.data.targetVoiceId, user.id),
     ]);
 
+    const { title, ...convertData } = parsed.data;
     const job = await createAndDispatchJob({
       userId: user.id,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_convert',
       inputPayload: {
-        ...parsed.data,
+        ...convertData,
+        ...(title ? { title } : {}),
         ...(sourceR2Key ? { sourceR2Key } : {}),
         ...(targetReferenceR2Key ? { targetReferenceR2Key } : {}),
       },

@@ -170,6 +170,7 @@ export function calculateJobTokenCost(
         reason: `Visual Full-Body Transfer (${resolution})`,
       };
     case 'mouth_sync':
+    case 'create_mouth_sync':
       return {
         tokens: WONDER_TOKEN_RATES.create_mouth_sync_per_15s,
         reason: 'Create Studio AI Mouth-Sync',

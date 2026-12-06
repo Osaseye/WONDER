@@ -585,7 +585,7 @@ class VoiceEngine:
                 {
                     "status": "processing",
                     "progressPercent": 35,
-                    "stepMessage": "Analyzing vocal pitch, clarity & transcribing reference on T4 GPU",
+                    "stepMessage": "Analyzing voice clarity and tone...",
                 },
             )
 
@@ -613,13 +613,19 @@ class VoiceEngine:
             return {"status": "completed", "outputUrl": output_url, "analysis": meta}
 
         except Exception as exc:
+            print(f"[WONDER VoiceEngine] Clone error: {exc}")
+            user_err = (
+                str(exc)[:480]
+                if "too short" in str(exc).lower()
+                else "Unable to analyze voice sample. Please try again with a clear recording."
+            )
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "failed",
-                    "stepMessage": "Voice clone analysis failed",
-                    "errorMessage": str(exc)[:480],
+                    "stepMessage": "Voice analysis failed",
+                    "errorMessage": user_err,
                 },
             )
             raise
@@ -649,7 +655,7 @@ class VoiceEngine:
                     {
                         "status": "processing",
                         "progressPercent": 35,
-                        "stepMessage": "Matching vocal timbre & accent with F5-TTS on T4 GPU",
+                        "stepMessage": "Generating voice audio...",
                     },
                 )
                 with tempfile.TemporaryDirectory() as tmpdir:
@@ -678,16 +684,13 @@ class VoiceEngine:
                     wav_out, sample_rate, _ = f5.infer(**infer_kwargs)
                     samples = wav_out
             else:
-                preset_label = EDGE_VOICE_PRESET_MAP.get(
-                    voice_id, VOICE_PRESET_MAP.get(voice_id, "af_heart")
-                )
                 _notify_webhook(
                     webhook_url,
                     webhook_secret,
                     {
                         "status": "processing",
                         "progressPercent": 35,
-                        "stepMessage": f"Synthesizing studio voice ({preset_label})",
+                        "stepMessage": "Generating voice audio...",
                     },
                 )
                 samples, sample_rate, _ = self._run_preset_tts(
@@ -697,31 +700,27 @@ class VoiceEngine:
             final_bytes, ext = _encode_audio_bytes(samples, int(sample_rate), fmt)
             output_url = _upload_audio_to_r2(final_bytes, user_id, job_id, ext)
 
-            done_msg = (
-                "Cloned voice rendered with F5-TTS flow-matching on T4 GPU"
-                if is_cloned_voice
-                else "Voice master rendered & uploaded to Cloudflare R2"
-            )
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "completed",
                     "progressPercent": 100,
-                    "stepMessage": done_msg,
+                    "stepMessage": "Voice ready",
                     "outputUrl": output_url,
                 },
             )
             return {"status": "completed", "outputUrl": output_url}
 
         except Exception as exc:
+            print(f"[WONDER VoiceEngine] TTS error: {exc}")
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "failed",
-                    "stepMessage": "Voice synthesis failed",
-                    "errorMessage": str(exc)[:480],
+                    "stepMessage": "Voice generation failed",
+                    "errorMessage": "Unable to generate voice audio. Please try again.",
                 },
             )
             raise
@@ -762,7 +761,7 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
             {
                 "status": "processing",
                 "progressPercent": 25,
-                "stepMessage": "Conditioning source vocal & target reference on T4 GPU",
+                "stepMessage": "Preparing voice conversion...",
             },
         )
 
@@ -796,7 +795,7 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
                 {
                     "status": "processing",
                     "progressPercent": 60,
-                    "stepMessage": "Running 30-step Seed-VC diffusion & pitch alignment on T4 GPU",
+                    "stepMessage": "Converting voice...",
                 },
             )
 
@@ -846,20 +845,21 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
             {
                 "status": "completed",
                 "progressPercent": 100,
-                "stepMessage": "Voice converted with Seed-VC & uploaded to Cloudflare R2",
+                "stepMessage": "Voice conversion complete",
                 "outputUrl": output_url,
             },
         )
         return {"status": "completed", "outputUrl": output_url}
 
     except Exception as exc:
+        print(f"[WONDER VoiceEngine] Voice conversion error: {exc}")
         _notify_webhook(
             webhook_url,
             webhook_secret,
             {
                 "status": "failed",
                 "stepMessage": "Voice conversion failed",
-                "errorMessage": str(exc)[:480],
+                "errorMessage": "Unable to convert voice. Please try again with a clearer audio clip.",
             },
         )
         raise

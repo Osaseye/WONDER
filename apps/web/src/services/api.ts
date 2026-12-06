@@ -1,4 +1,12 @@
 import { getAccessToken } from '@/lib/supabase';
+import type {
+  AspectMode,
+  AudioSegmentSpec,
+  CaptionCue,
+  ExportTimelineEdl,
+  V2LayoutMode,
+  VideoSegmentSpec,
+} from '@/lib/createTimelineTypes';
 
 const API_BASE =
   (
@@ -57,6 +65,8 @@ export interface JobRecord {
   stepMessage?: string | null;
   output_url?: string | null;
   outputUrl?: string | null;
+  input_payload?: Record<string, unknown> | null;
+  inputPayload?: Record<string, unknown> | null;
   error_message?: string | null;
   errorMessage?: string | null;
   token_cost?: number;
@@ -73,6 +83,51 @@ export interface VoiceProfileRecord {
   is_custom: boolean;
   consent_verified: boolean;
   reference_asset_id?: string | null;
+}
+
+export interface MouthSyncPayload {
+  videoAssetId?: string | null;
+  videoR2Key?: string | null;
+  videoUrl?: string | null;
+  audioAssetId?: string | null;
+  audioR2Key?: string | null;
+  audioUrl?: string | null;
+  inferenceSteps?: number;
+}
+
+export type ProjectExportPayload = Partial<ExportTimelineEdl> & {
+  aspectRatio?: AspectMode;
+  resolution?: '1080p' | '4K';
+  v2LayoutMode?: V2LayoutMode;
+  v1Segments?: Array<Omit<VideoSegmentSpec, 'thumbnails'> & { thumbnails?: string[] }>;
+  v2Segments?: Array<Omit<VideoSegmentSpec, 'thumbnails'> & { thumbnails?: string[] }>;
+  a1Segments?: Array<Omit<AudioSegmentSpec, 'waveformPeaks'> & { waveformPeaks?: number[] }>;
+  a2Segments?: Array<Omit<AudioSegmentSpec, 'waveformPeaks'> & { waveformPeaks?: number[] }>;
+  burnCaptions?: boolean;
+  captions?: CaptionCue[];
+  muteV1Audio?: boolean;
+  videoR2Keys?: string[];
+  audioR2Keys?: string[];
+};
+
+export interface AutoCaptionsPayload {
+  audioAssetId?: string | null;
+  audioR2Key?: string | null;
+  audioUrl?: string | null;
+  videoAssetId?: string | null;
+  videoR2Key?: string | null;
+  videoUrl?: string | null;
+}
+
+type RawJobRecord = Omit<JobRecord, 'type'> & {
+  type: JobRecord['type'] | 'mouth_sync';
+};
+
+function normalizeJobRecord(raw: RawJobRecord): JobRecord {
+  return {
+    ...raw,
+    type: raw.type === 'mouth_sync' ? 'create_mouth_sync' : raw.type,
+  };
 }
 
 /**
@@ -114,7 +169,7 @@ export async function uploadFileToR2(
   });
 
   if (!putRes.ok) {
-    throw new Error(`Direct R2 upload failed (${putRes.status})`);
+    throw new Error(`Media upload failed (${putRes.status})`);
   }
 
   // 3. Register confirmed asset in Supabase Postgres
@@ -189,6 +244,7 @@ export const wonderApi = {
     stability: number;
     expressiveness: number;
     format: 'WAV 48kHz' | 'MP3 320k';
+    title?: string;
   }) =>
     apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/tts', {
       method: 'POST',
@@ -213,6 +269,7 @@ export const wonderApi = {
     sourceAssetId: string;
     targetVoiceId: string;
     format: 'WAV 48kHz' | 'MP3 320k';
+    title?: string;
   }) =>
     apiRequest<{ job: { id: string; status: string } }>('/api/v1/voice/convert', {
       method: 'POST',
@@ -236,21 +293,63 @@ export const wonderApi = {
       body: JSON.stringify(payload),
     }),
 
-  requestMouthSync: (projectId: string, payload: Record<string, unknown>) =>
+  requestMouthSync: (projectId: string, payload: MouthSyncPayload) =>
     apiRequest<{ job: { id: string; status: string } }>(
       `/api/v1/projects/${projectId}/mouth-sync`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  requestProjectExport: (projectId: string, payload: Record<string, unknown>) =>
+  requestProjectExport: (projectId: string, payload: ProjectExportPayload) =>
     apiRequest<{ job: { id: string; status: string } }>(
       `/api/v1/projects/${projectId}/export`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  listJobs: () => apiRequest<{ jobs: JobRecord[] }>('/api/v1/jobs'),
+  generateAutoCaptions: (payload: {
+    audioAssetId?: string | null;
+    audioR2Key?: string | null;
+    audioUrl?: string | null;
+    videoAssetId?: string | null;
+    videoR2Key?: string | null;
+    videoUrl?: string | null;
+  }) =>
+    apiRequest<{ captions: Array<{ id: string; startSec: number; endSec: number; text: string }> }>(
+      '/api/v1/projects/auto-captions',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 
-  getJob: (jobId: string) => apiRequest<{ job: JobRecord }>(`/api/v1/jobs/${jobId}`),
+  listJobs: async () => {
+    const res = await apiRequest<{
+      jobs: RawJobRecord[];
+    }>('/api/v1/jobs');
+    return {
+      ...res,
+      jobs: (res.jobs ?? []).map(normalizeJobRecord),
+    };
+  },
+
+  getJob: async (jobId: string) => {
+    const res = await apiRequest<{
+      job: RawJobRecord;
+    }>(`/api/v1/jobs/${jobId}`);
+    return {
+      ...res,
+      job: normalizeJobRecord(res.job),
+    };
+  },
+
+  renameJob: async (jobId: string, title: string) => {
+    const res = await apiRequest<{
+      job: RawJobRecord;
+    }>(`/api/v1/jobs/${jobId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+    return {
+      ...res,
+      job: normalizeJobRecord(res.job),
+    };
+  },
 
   deleteJob: (jobId: string) =>
     apiRequest<{ deleted: boolean; id: string }>(`/api/v1/jobs/${jobId}`, {
