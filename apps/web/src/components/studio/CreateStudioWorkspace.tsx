@@ -32,9 +32,11 @@ import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import type { StudioRender, VisualRender } from '@/data/studioVoices';
 import { loadStudioPreferences } from '@/lib/studioSettings';
+import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia';
 import {
   uploadFileToR2,
   wonderApi,
+  type JobRecord,
   type UploadedMediaAsset,
 } from '@/services/api';
 import { TOKEN_COSTS, getExportTokenCost } from '@/data/billingConfig';
@@ -123,6 +125,40 @@ interface CreateStudioWorkspaceProps {
 }
 
 const STEP_DEG = 14;
+
+function mergeUniqueVoiceRenders(
+  sessionList: StudioRender[],
+  savedList: StudioRender[]
+): StudioRender[] {
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const merged: StudioRender[] = [];
+  for (const item of [...sessionList, ...savedList]) {
+    if (seenIds.has(item.id)) continue;
+    if (item.audioUrl && seenUrls.has(item.audioUrl)) continue;
+    seenIds.add(item.id);
+    if (item.audioUrl) seenUrls.add(item.audioUrl);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function mergeUniqueVisualRenders(
+  sessionList: VisualRender[],
+  savedList: VisualRender[]
+): VisualRender[] {
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const merged: VisualRender[] = [];
+  for (const item of [...sessionList, ...savedList]) {
+    if (seenIds.has(item.id)) continue;
+    if (item.videoUrl && seenUrls.has(item.videoUrl)) continue;
+    seenIds.add(item.id);
+    if (item.videoUrl) seenUrls.add(item.videoUrl);
+    merged.push(item);
+  }
+  return merged;
+}
 const GALLERY_SEQUENCE = [stageVideoImg, faceMorphB, creatorPodcastImg, faceMorphA];
 const OBJECT_POSITIONS = [
   '42% 16%',
@@ -359,9 +395,131 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [exportedStageOpen, setExportedStageOpen] = useState<boolean>(false);
   const [exportedFileName, setExportedFileName] = useState<string | null>(null);
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
+  const [downloadingExport, setDownloadingExport] = useState<boolean>(false);
+
+  const handleDownloadExport = async () => {
+    if (!exportedVideoUrl || downloadingExport) return;
+    setDownloadingExport(true);
+    try {
+      const filename = sanitizeDownloadFilename(
+        exportedFileName || 'WONDER_Export.mp4',
+        'mp4'
+      );
+      await downloadMediaFile(exportedVideoUrl, filename);
+      toast.success('Download started', { description: filename });
+    } finally {
+      setDownloadingExport(false);
+    }
+  };
 
   const [mediaOpen, setMediaOpen] = useState<boolean>(false);
   const [mediaTab, setMediaTab] = useState<'visual' | 'voice'>('visual');
+  const [savedVoiceRenders, setSavedVoiceRenders] = useState<StudioRender[]>([]);
+  const [savedVisualRenders, setSavedVisualRenders] = useState<VisualRender[]>([]);
+  const [hasLoadedLibraryMedia, setHasLoadedLibraryMedia] = useState<boolean>(false);
+  const [loadingLibraryMedia, setLoadingLibraryMedia] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) setLoadingLibraryMedia(true);
+    });
+
+    wonderApi
+      .listJobs()
+      .then((res) => {
+        if (!active) return;
+        const jobs: JobRecord[] = res.jobs ?? [];
+        const nextVoices: StudioRender[] = [];
+        const nextVisuals: VisualRender[] = [];
+
+        for (const job of jobs) {
+          if (job.status !== 'completed') continue;
+          const outUrl = job.output_url ?? job.outputUrl ?? null;
+          if (!outUrl) continue;
+
+          const rawTitle = job.input_payload?.title ?? job.inputPayload?.title;
+          const customTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+          const createdRaw = job.created_at ?? job.createdAt;
+          const createdLabel = createdRaw
+            ? new Date(createdRaw).toLocaleDateString(undefined, {
+                month: 'short',
+                day: 'numeric',
+              })
+            : 'Saved';
+
+          if (job.type === 'voice_tts' || job.type === 'voice_convert') {
+            const defaultLabel =
+              job.type === 'voice_convert' ? 'Voice Convert' : 'Voice TTS';
+            nextVoices.push({
+              id: job.id,
+              title: customTitle || defaultLabel,
+              voiceName: defaultLabel,
+              mode: job.type === 'voice_convert' ? 'Convert' : 'TTS',
+              durationSec: 15,
+              format: outUrl.toLowerCase().includes('.mp3')
+                ? 'MP3 320k'
+                : 'WAV 48kHz',
+              createdAt: createdLabel,
+              audioUrl: outUrl,
+              bars: Array.from({ length: 24 }, (_, idx) =>
+                Math.round(30 + ((idx * 31 + 17) % 62))
+              ),
+            });
+          } else if (
+            job.type === 'visual_face' ||
+            job.type === 'visual_body' ||
+            job.type === 'create_mouth_sync' ||
+            job.type === 'create_export'
+          ) {
+            const defaultVideoLabel =
+              job.type === 'visual_body'
+                ? 'Full-Body Transfer'
+                : job.type === 'visual_face'
+                  ? 'Face Transfer'
+                  : job.type === 'create_mouth_sync'
+                    ? 'AI Mouth-Sync'
+                    : 'Create Export';
+            nextVisuals.push({
+              id: job.id,
+              title: customTitle || defaultVideoLabel,
+              scope: job.type === 'visual_body' ? 'body' : 'face',
+              durationSec: 12,
+              resolution: '1080p',
+              createdAt: createdLabel,
+              thumbnailUrl: stageVideoImg,
+              videoUrl: outUrl,
+            });
+          }
+        }
+
+        setSavedVoiceRenders(nextVoices);
+        setSavedVisualRenders(nextVisuals);
+      })
+      .catch(() => {
+        // Keep current session renders when offline or unauthenticated
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingLibraryMedia(false);
+          setHasLoadedLibraryMedia(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [mediaOpen]);
+
+  const allVoiceRenders = useMemo(
+    () => mergeUniqueVoiceRenders(voiceRenders, savedVoiceRenders),
+    [voiceRenders, savedVoiceRenders]
+  );
+
+  const allVisualRenders = useMemo(
+    () => mergeUniqueVisualRenders(visualRenders, savedVisualRenders),
+    [visualRenders, savedVisualRenders]
+  );
 
   const dragRef = useRef<{
     dragging: boolean;
@@ -2158,16 +2316,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </button>
 
             {exportedVideoUrl && (
-              <a
-                href={exportedVideoUrl}
-                target="_blank"
-                rel="noreferrer"
-                download={exportedFileName}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs sm:text-sm font-semibold transition-colors tactile-press"
+              <button
+                type="button"
+                disabled={downloadingExport}
+                onClick={() => void handleDownloadExport()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press"
               >
-                <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-                <span>Download MP4</span>
-              </a>
+                {downloadingExport ? (
+                  <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+                )}
+                <span>{downloadingExport ? 'Downloading…' : 'Download MP4'}</span>
+              </button>
             )}
           </div>
         </motion.div>
@@ -3612,8 +3773,18 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           <div className="inline-flex items-center gap-1 p-1 rounded-full bg-canvas-recessed self-start">
             {(
               [
-                { id: 'visual', label: `Videos (${visualRenders.length})` },
-                { id: 'voice', label: `Audio (${voiceRenders.length})` },
+                {
+                  id: 'visual',
+                  label: hasLoadedLibraryMedia
+                    ? `Videos (${allVisualRenders.length})`
+                    : 'Videos (…)',
+                },
+                {
+                  id: 'voice',
+                  label: hasLoadedLibraryMedia
+                    ? `Audio (${allVoiceRenders.length})`
+                    : 'Audio (…)',
+                },
               ] as const
             ).map((tab) => (
               <button
@@ -3649,8 +3820,31 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           </button>
 
           <div className="max-h-[42vh] overflow-y-auto no-scrollbar space-y-2.5">
-            {mediaTab === 'visual' &&
-              visualRenders.map((v) => (
+            {(!hasLoadedLibraryMedia ||
+              (loadingLibraryMedia &&
+                (mediaTab === 'visual'
+                  ? allVisualRenders.length === 0
+                  : allVoiceRenders.length === 0))) && (
+              <div className="space-y-2.5 animate-pulse" aria-busy="true">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="p-3 rounded-2xl border border-line flex items-center justify-between gap-2.5"
+                  >
+                    <div className="space-y-1.5 flex-1">
+                      <div className="h-3.5 w-36 rounded-full bg-line" />
+                      <div className="h-2.5 w-24 rounded-full bg-canvas-recessed" />
+                    </div>
+                    <div className="h-7 w-14 rounded-full bg-canvas-recessed" />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {hasLoadedLibraryMedia &&
+              !(loadingLibraryMedia && allVisualRenders.length === 0) &&
+              mediaTab === 'visual' &&
+              allVisualRenders.map((v) => (
                 <div
                   key={v.id}
                   className="p-3 rounded-2xl border border-line flex items-center justify-between gap-2.5"
@@ -3692,8 +3886,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 </div>
               ))}
 
-            {mediaTab === 'voice' &&
-              voiceRenders.map((a) => (
+            {hasLoadedLibraryMedia &&
+              !loadingLibraryMedia &&
+              mediaTab === 'visual' &&
+              allVisualRenders.length === 0 && (
+                <p className="text-xs text-ink-secondary text-center py-3">
+                  Upload an MP4/MOV above or render a clip in Visual Studio to add videos here.
+                </p>
+              )}
+
+            {hasLoadedLibraryMedia &&
+              !(loadingLibraryMedia && allVoiceRenders.length === 0) &&
+              mediaTab === 'voice' &&
+              allVoiceRenders.map((a) => (
                 <div
                   key={a.id}
                   className="p-3 rounded-2xl border border-line flex items-center justify-between gap-2.5"
@@ -3703,7 +3908,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       {a.title}
                     </div>
                     <div className="text-[11px] text-ink-secondary">
-                      {a.voiceName} · {a.durationSec}s
+                      {a.voiceName} · {a.createdAt}
                     </div>
                   </div>
 
@@ -3732,11 +3937,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 </div>
               ))}
 
-            {mediaTab === 'voice' && voiceRenders.length === 0 && (
-              <p className="text-xs text-ink-secondary text-center py-3">
-                Upload a WAV/MP3 above or generate speech in Voice Studio to add vocal takes here.
-              </p>
-            )}
+            {hasLoadedLibraryMedia &&
+              !loadingLibraryMedia &&
+              mediaTab === 'voice' &&
+              allVoiceRenders.length === 0 && (
+                <p className="text-xs text-ink-secondary text-center py-3">
+                  Upload a WAV/MP3 above or generate speech in Voice Studio to add vocal takes here.
+                </p>
+              )}
           </div>
         </div>
       </StudioModalSheet>

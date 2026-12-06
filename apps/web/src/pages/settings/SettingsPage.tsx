@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Check,
+  CircleNotch,
   Coins,
   Eye,
   EyeSlash,
@@ -98,10 +99,12 @@ export const SettingsPage: React.FC = () => {
   );
   const [customVoices, setCustomVoices] = useState<StudioVoice[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(true);
+  const [deletingVoiceId, setDeletingVoiceId] = useState<string | null>(null);
 
   // Billing state
   const [planTier, setPlanTier] = useState<PlanTier>('starter');
   const [tokenBalance, setTokenBalance] = useState<number>(50);
+  const [balanceLoaded, setBalanceLoaded] = useState<boolean>(false);
   const [transactions, setTransactions] = useState<TokenTransaction[]>([]);
   const [busyBillingId, setBusyBillingId] = useState<string | null>(null);
 
@@ -121,7 +124,12 @@ export const SettingsPage: React.FC = () => {
           const metaName = data.user?.user_metadata?.full_name as string | undefined;
           if (metaName) setDisplayName((prev) => prev || metaName);
         })
-        .catch(() => {});
+        .catch(() => {
+        setTokenBalance(50);
+      })
+      .finally(() => {
+        setBalanceLoaded(true);
+      });
     }
 
     wonderApi
@@ -141,7 +149,12 @@ export const SettingsPage: React.FC = () => {
           setLanguages(profile.languages.filter((x): x is string => typeof x === 'string'));
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setTokenBalance(50);
+      })
+      .finally(() => {
+        setBalanceLoaded(true);
+      });
 
     wonderApi
       .getBillingBalance()
@@ -158,7 +171,12 @@ export const SettingsPage: React.FC = () => {
           }))
         );
       })
-      .catch(() => {});
+      .catch(() => {
+        setTokenBalance(50);
+      })
+      .finally(() => {
+        setBalanceLoaded(true);
+      });
 
     wonderApi
       .listVoiceProfiles()
@@ -249,6 +267,8 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleDeleteCustomVoice = async (voice: StudioVoice) => {
+    if (deletingVoiceId) return;
+    setDeletingVoiceId(voice.id);
     try {
       await wonderApi.deleteVoiceProfile(voice.id);
       setCustomVoices((prev) => prev.filter((v) => v.id !== voice.id));
@@ -257,6 +277,8 @@ export const SettingsPage: React.FC = () => {
       toast.error('Unable to delete voice profile', {
         description: err instanceof Error ? err.message : 'Please try again.',
       });
+    } finally {
+      setDeletingVoiceId(null);
     }
   };
 
@@ -383,7 +405,14 @@ export const SettingsPage: React.FC = () => {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-canvas-recessed text-xs font-mono font-semibold text-ink tabular-nums whitespace-nowrap">
             <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
-            <span>{tokenBalance.toLocaleString()}</span>
+            {balanceLoaded ? (
+              <span>{tokenBalance.toLocaleString()}</span>
+            ) : (
+              <span
+                className="inline-block h-3.5 w-10 rounded-full bg-line-strong/70 animate-pulse"
+                aria-label="Loading token balance"
+              />
+            )}
             <span className="hidden sm:inline">tokens</span>
           </span>
           <button
@@ -718,30 +747,45 @@ export const SettingsPage: React.FC = () => {
                   </div>
                 ) : (
                   <div className="divide-y divide-line border-y border-line">
-                    {customVoices.map((voice) => (
-                      <div
-                        key={voice.id}
-                        className="py-3.5 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-ink truncate">
-                            {voice.name}
-                          </div>
-                          <div className="text-xs text-ink-secondary truncate">
-                            {voice.accent} · {voice.style}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCustomVoice(voice)}
-                          aria-label={`Delete ${voice.name}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-line hover:border-ink text-xs font-medium text-ink-secondary hover:text-ink transition-colors shrink-0"
+                    {customVoices.map((voice) => {
+                      const isDeleting = deletingVoiceId === voice.id;
+                      return (
+                        <div
+                          key={voice.id}
+                          className={`py-3.5 flex items-center justify-between gap-3 transition-opacity ${
+                            isDeleting ? 'opacity-60' : ''
+                          }`}
                         >
-                          <Trash weight="bold" className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-ink truncate">
+                              {voice.name}
+                            </div>
+                            <div className="text-xs text-ink-secondary truncate">
+                              {voice.accent} · {voice.style}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={deletingVoiceId !== null}
+                            onClick={() => void handleDeleteCustomVoice(voice)}
+                            aria-label={isDeleting ? `Deleting ${voice.name}` : `Delete ${voice.name}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line hover:border-ink disabled:opacity-60 text-xs font-medium text-ink-secondary hover:text-ink transition-colors shrink-0"
+                          >
+                            {isDeleting ? (
+                              <>
+                                <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink" />
+                                <span className="text-ink">Deleting…</span>
+                              </>
+                            ) : (
+                              <>
+                                <Trash weight="bold" className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -771,15 +815,22 @@ export const SettingsPage: React.FC = () => {
                   </div>
                   <div className="text-right">
                     <span className="font-mono text-[11px] text-ink-muted">Available</span>
-                    <div className="text-xl font-bold font-mono tabular-nums text-ink">
-                      {tokenBalance.toLocaleString()} tokens
+                    <div className="text-xl font-bold font-mono tabular-nums text-ink flex items-center justify-end">
+                      {balanceLoaded ? (
+                        <span>{tokenBalance.toLocaleString()} tokens</span>
+                      ) : (
+                        <span
+                          className="inline-block h-5 w-24 rounded-full bg-line-strong/70 animate-pulse mt-1"
+                          aria-label="Loading token balance"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
                 <div className="h-1.5 w-full bg-line rounded-full overflow-hidden">
                   <div
                     className="h-full bg-ink transition-all duration-300"
-                    style={{ width: `${tokenMeterPct}%` }}
+                    style={{ width: `${balanceLoaded ? tokenMeterPct : 0}%` }}
                   />
                 </div>
               </div>

@@ -193,6 +193,7 @@ export const StudioPage: React.FC = () => {
   // Live Token Economy & Billing State
   const [userId, setUserId] = useState<string | null>(null);
   const [tokenBalance, setTokenBalance] = useState<number>(50);
+  const [balanceLoaded, setBalanceLoaded] = useState<boolean>(false);
   const [planTier, setPlanTier] = useState<PlanTier>('starter');
   const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([
     {
@@ -267,7 +268,11 @@ export const StudioPage: React.FC = () => {
         }
       })
       .catch(() => {
-        // Keep starter 50-token local state when unauthenticated or offline
+        // Keep starter 50-token local fallback when unauthenticated or offline
+        setTokenBalance(50);
+      })
+      .finally(() => {
+        setBalanceLoaded(true);
       });
 
     refreshVoicesFromApi();
@@ -281,6 +286,7 @@ export const StudioPage: React.FC = () => {
     (update: { creditsRemaining?: number; tier?: PlanTier }) => {
       if (typeof update.creditsRemaining === 'number') {
         setTokenBalance(update.creditsRemaining);
+        setBalanceLoaded(true);
       }
       if (update.tier) {
         setPlanTier(update.tier);
@@ -1019,7 +1025,14 @@ export const StudioPage: React.FC = () => {
             className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors shrink-0"
           >
             <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-mono tabular-nums">{tokenBalance.toLocaleString()}</span>
+            {balanceLoaded ? (
+              <span className="font-mono tabular-nums">{tokenBalance.toLocaleString()}</span>
+            ) : (
+              <span
+                className="inline-block h-3.5 w-10 rounded-full bg-line-strong/70 animate-pulse"
+                aria-label="Loading token balance"
+              />
+            )}
             <span className="hidden lg:inline text-ink-secondary font-medium">tokens · + Top up</span>
           </button>
 
@@ -1861,6 +1874,7 @@ export const StudioPage: React.FC = () => {
         roleLabel={profile.role ?? 'Creator'}
         planTier={planTier}
         tokenBalance={tokenBalance}
+        balanceLoading={!balanceLoaded}
         onUpgradeClick={handleUpgrade}
       />
 
@@ -1872,6 +1886,7 @@ export const StudioPage: React.FC = () => {
           setTokenShortfall(null);
         }}
         balance={tokenBalance}
+        balanceLoading={!balanceLoaded}
         tier={planTier}
         transactions={tokenTransactions}
         shortfall={tokenShortfall}

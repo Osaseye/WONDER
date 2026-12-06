@@ -21,6 +21,11 @@ import { StudioSlideDrawer } from '@/components/common/StudioOverlay';
 import { WONDER_PLANS, type PlanTier } from '@/data/billingConfig';
 import type { StudioRender, StudioVoice } from '@/data/studioVoices';
 import { getSupabaseClient } from '@/lib/supabase';
+import {
+  downloadMediaFile,
+  inferMediaExtension,
+  sanitizeDownloadFilename,
+} from '@/lib/downloadMedia';
 import { wonderApi, type JobRecord } from '@/services/api';
 
 export interface SavingVoiceClone {
@@ -37,7 +42,7 @@ interface StudioLibraryDrawerProps {
   defaultTab?: 'creations' | 'voices' | 'renders';
   selectedVoiceId: string;
   onSelectVoice: (id: string) => void;
-  onDeleteVoice?: (voice: StudioVoice) => void;
+  onDeleteVoice?: (voice: StudioVoice) => void | Promise<void>;
   onStartNewClone: () => void;
   renders: StudioRender[];
   activeRenderId: string | null;
@@ -52,6 +57,7 @@ interface StudioLibraryDrawerProps {
   roleLabel: string;
   planTier: PlanTier;
   tokenBalance: number;
+  balanceLoading?: boolean;
   onUpgradeClick: () => void;
 }
 
@@ -106,6 +112,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   roleLabel,
   planTier,
   tokenBalance,
+  balanceLoading = false,
   onUpgradeClick,
 }) => {
   const navigate = useNavigate();
@@ -121,6 +128,9 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const [savingJobRename, setSavingJobRename] = useState(false);
   const [editingRenderId, setEditingRenderId] = useState<string | null>(null);
   const [editingRenderTitle, setEditingRenderTitle] = useState('');
+  const [deletingJobIds, setDeletingJobIds] = useState<Record<string, boolean>>({});
+  const [deletingVoiceIds, setDeletingVoiceIds] = useState<Record<string, boolean>>({});
+  const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
 
   const fetchCreations = useCallback(async () => {
     setLoadingJobs(true);
@@ -160,6 +170,8 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   }, [open, defaultTab]);
 
   const handleDeleteCreation = async (jobId: string) => {
+    if (deletingJobIds[jobId]) return;
+    setDeletingJobIds((prev) => ({ ...prev, [jobId]: true }));
     try {
       await wonderApi.deleteJob(jobId);
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
@@ -172,6 +184,26 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     } catch (err) {
       toast.error('Failed to delete creation', {
         description: err instanceof Error ? err.message : 'Try again shortly.',
+      });
+    } finally {
+      setDeletingJobIds((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteVoiceItem = async (voice: StudioVoice) => {
+    if (!onDeleteVoice || deletingVoiceIds[voice.id]) return;
+    setDeletingVoiceIds((prev) => ({ ...prev, [voice.id]: true }));
+    try {
+      await onDeleteVoice(voice);
+    } finally {
+      setDeletingVoiceIds((prev) => {
+        const next = { ...prev };
+        delete next[voice.id];
+        return next;
       });
     }
   };
@@ -218,6 +250,28 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
     }
     setEditingRenderId(null);
     setEditingRenderTitle('');
+  };
+
+  const handleDownloadMedia = async (
+    id: string,
+    url: string,
+    rawTitle: string,
+    fallbackExt: 'mp4' | 'wav' | 'mp3'
+  ) => {
+    if (downloadingIds[id]) return;
+    setDownloadingIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      const ext = inferMediaExtension(url, fallbackExt);
+      const filename = sanitizeDownloadFilename(rawTitle, ext);
+      await downloadMediaFile(url, filename);
+      toast.success('Download started', { description: filename });
+    } finally {
+      setDownloadingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
   };
 
   const handleSignOut = async () => {
@@ -379,9 +433,15 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     const displayTitle =
                       customTitle || JOB_TYPE_LABELS[job.type] || job.type;
                     const isEditingJob = editingJobId === job.id;
+                    const isDeletingJob = Boolean(deletingJobIds[job.id]);
 
                     return (
-                      <div key={job.id} className="py-4 space-y-2">
+                      <div
+                        key={job.id}
+                        className={`py-4 space-y-2 transition-opacity ${
+                          isDeletingJob ? 'opacity-60' : ''
+                        }`}
+                      >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1 space-y-1">
                             {isEditingJob ? (
@@ -459,67 +519,90 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            {job.status === 'completed' && outUrl && (
+                            {isDeletingJob ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0">
+                                <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                                <span>Deleting…</span>
+                              </span>
+                            ) : (
                               <>
-                                {(isAudio || isVideo) && (
+                                {job.status === 'completed' && outUrl && (
+                                  <>
+                                    {(isAudio || isVideo) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (isAudio) {
+                                            onPlayCreationAudio({
+                                              id: job.id,
+                                              title: displayTitle,
+                                              outputUrl: outUrl,
+                                            });
+                                          } else {
+                                            setExpandedVideoJobId((prev) =>
+                                              prev === job.id ? null : job.id
+                                            );
+                                          }
+                                        }}
+                                        aria-label={isAudio ? `Play ${displayTitle}` : `Preview ${displayTitle}`}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
+                                      >
+                                        <Play weight="fill" className="w-3 h-3" />
+                                        <span>{isAudio ? 'Play' : expanded ? 'Hide' : 'Preview'}</span>
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(downloadingIds[job.id])}
+                                      onClick={() =>
+                                        void handleDownloadMedia(
+                                          job.id,
+                                          outUrl,
+                                          displayTitle,
+                                          isVideo ? 'mp4' : 'wav'
+                                        )
+                                      }
+                                      aria-label={
+                                        downloadingIds[job.id]
+                                          ? `Downloading ${displayTitle}`
+                                          : `Download ${displayTitle}`
+                                      }
+                                      className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed disabled:opacity-60 transition-colors"
+                                    >
+                                      {downloadingIds[job.id] ? (
+                                        <CircleNotch weight="bold" className="w-4 h-4 animate-spin text-ink" />
+                                      ) : (
+                                        <DownloadSimple weight="bold" className="w-4 h-4" />
+                                      )}
+                                    </button>
+                                  </>
+                                )}
+
+                                {!isEditingJob && (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      if (isAudio) {
-                                        onPlayCreationAudio({
-                                          id: job.id,
-                                          title: displayTitle,
-                                          outputUrl: outUrl,
-                                        });
-                                      } else {
-                                        setExpandedVideoJobId((prev) =>
-                                          prev === job.id ? null : job.id
-                                        );
-                                      }
+                                      setEditingJobId(job.id);
+                                      setEditingJobTitle(displayTitle);
                                     }}
-                                    aria-label={isAudio ? `Play ${displayTitle}` : `Preview ${displayTitle}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-[11px] font-semibold text-ink transition-colors"
+                                    aria-label={`Rename ${displayTitle}`}
+                                    className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
                                   >
-                                    <Play weight="fill" className="w-3 h-3" />
-                                    <span>{isAudio ? 'Play' : expanded ? 'Hide' : 'Preview'}</span>
+                                    <PencilSimple weight="bold" className="w-4 h-4" />
                                   </button>
                                 )}
 
-                                <a
-                                  href={outUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  download
-                                  aria-label={`Download ${displayTitle}`}
-                                  className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCreation(job.id)}
+                                  aria-label={`Delete ${displayTitle}`}
+                                  className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
                                 >
-                                  <DownloadSimple weight="bold" className="w-4 h-4" />
-                                </a>
+                                  <Trash weight="bold" className="w-4 h-4" />
+                                </button>
                               </>
                             )}
-
-                            {!isEditingJob && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingJobId(job.id);
-                                  setEditingJobTitle(displayTitle);
-                                }}
-                                aria-label={`Rename ${displayTitle}`}
-                                className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
-                              >
-                                <PencilSimple weight="bold" className="w-4 h-4" />
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCreation(job.id)}
-                              aria-label={`Delete ${displayTitle}`}
-                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
-                            >
-                              <Trash weight="bold" className="w-4 h-4" />
-                            </button>
                           </div>
                         </div>
 
@@ -606,18 +689,22 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
 
                   {voices.map((voice) => {
                     const selected = voice.id === selectedVoiceId;
+                    const isDeletingVoice = Boolean(deletingVoiceIds[voice.id]);
                     return (
                       <div
                         key={voice.id}
-                        className="py-5 flex items-center justify-between gap-3"
+                        className={`py-5 flex items-center justify-between gap-3 transition-opacity ${
+                          isDeletingVoice ? 'opacity-60' : ''
+                        }`}
                       >
                         <button
                           type="button"
+                          disabled={isDeletingVoice}
                           onClick={() => {
                             onSelectVoice(voice.id);
                             onClose();
                           }}
-                          className="flex-1 min-w-0 text-left hover:opacity-75 transition-opacity"
+                          className="flex-1 min-w-0 text-left hover:opacity-75 disabled:pointer-events-none transition-opacity"
                         >
                           <div className="space-y-1">
                             <div className="text-[15px] font-semibold text-ink flex items-center gap-2">
@@ -635,20 +722,29 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                         </button>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {selected && (
-                            <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center">
-                              <Check weight="bold" className="w-3.5 h-3.5" />
+                          {isDeletingVoice ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-canvas-recessed border border-line font-mono text-[10.5px] font-semibold text-ink shrink-0">
+                              <CircleNotch weight="bold" className="w-3 h-3 animate-spin" />
+                              <span>Deleting…</span>
                             </span>
-                          )}
-                          {onDeleteVoice && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteVoice(voice)}
-                              aria-label={`Delete ${voice.name}`}
-                              className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
-                            >
-                              <Trash weight="bold" className="w-4 h-4" />
-                            </button>
+                          ) : (
+                            <>
+                              {selected && (
+                                <span className="w-7 h-7 rounded-full bg-ink text-white flex items-center justify-center">
+                                  <Check weight="bold" className="w-3.5 h-3.5" />
+                                </span>
+                              )}
+                              {onDeleteVoice && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteVoiceItem(voice)}
+                                  aria-label={`Delete ${voice.name}`}
+                                  className="p-2 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                                >
+                                  <Trash weight="bold" className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -771,16 +867,30 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                           )}
 
                           {item.audioUrl ? (
-                            <a
-                              href={item.audioUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              download
-                              aria-label={`Download ${item.title}`}
-                              className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            <button
+                              type="button"
+                              disabled={Boolean(downloadingIds[item.id])}
+                              onClick={() =>
+                                void handleDownloadMedia(
+                                  item.id,
+                                  item.audioUrl!,
+                                  item.title,
+                                  item.format.includes('MP3') ? 'mp3' : 'wav'
+                                )
+                              }
+                              aria-label={
+                                downloadingIds[item.id]
+                                  ? `Downloading ${item.title}`
+                                  : `Download ${item.title}`
+                              }
+                              className="p-2 rounded-full text-ink-secondary hover:text-ink hover:bg-canvas-recessed disabled:opacity-60 transition-colors"
                             >
-                              <DownloadSimple weight="bold" className="w-4 h-4" />
-                            </a>
+                              {downloadingIds[item.id] ? (
+                                <CircleNotch weight="bold" className="w-4 h-4 animate-spin text-ink" />
+                              ) : (
+                                <DownloadSimple weight="bold" className="w-4 h-4" />
+                              )}
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -825,14 +935,21 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 {currentPlan.name} · {currentPlan.priceLabel}
                 {currentPlan.priceNgn > 0 ? '/mo' : ''}
               </span>
-              <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                {tokenBalance.toLocaleString()} tokens remaining
-              </span>
+              {balanceLoading ? (
+                <span
+                  className="inline-block h-3 w-24 rounded-full bg-line-strong/70 animate-pulse"
+                  aria-label="Loading token balance"
+                />
+              ) : (
+                <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                  {tokenBalance.toLocaleString()} tokens remaining
+                </span>
+              )}
             </div>
             <div className="h-[2px] w-full bg-line rounded-full overflow-hidden">
               <div
                 className="h-full bg-ink transition-all duration-300"
-                style={{ width: `${tokenMeterPct}%` }}
+                style={{ width: `${balanceLoading ? 0 : tokenMeterPct}%` }}
               />
             </div>
             <button

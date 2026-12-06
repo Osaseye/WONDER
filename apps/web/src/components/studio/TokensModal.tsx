@@ -13,6 +13,7 @@ interface TokensModalProps {
   open: boolean;
   onClose: () => void;
   balance: number;
+  balanceLoading?: boolean;
   tier: PlanTier;
   transactions: TokenTransaction[];
   shortfall?: { required: number; actionLabel: string } | null;
@@ -24,6 +25,7 @@ export const TokensModal: React.FC<TokensModalProps> = ({
   open,
   onClose,
   balance,
+  balanceLoading = false,
   tier,
   transactions,
   shortfall,
@@ -67,8 +69,16 @@ export const TokensModal: React.FC<TokensModalProps> = ({
               <Coins weight="bold" className="w-3.5 h-3.5 text-ink" />
               <span>{tier} plan</span>
             </div>
-            <h3 className="text-xl font-bold tracking-[-0.02em] text-ink tabular-nums">
-              {balance.toLocaleString()} tokens available
+            <h3 className="text-xl font-bold tracking-[-0.02em] text-ink tabular-nums flex items-center gap-2">
+              {balanceLoading ? (
+                <span
+                  className="inline-block h-5 w-20 rounded-full bg-line-strong/70 animate-pulse"
+                  aria-label="Loading token balance"
+                />
+              ) : (
+                <span>{balance.toLocaleString()}</span>
+              )}
+              <span>tokens available</span>
             </h3>
           </div>
           <button

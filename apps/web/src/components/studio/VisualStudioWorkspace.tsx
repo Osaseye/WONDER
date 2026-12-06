@@ -14,10 +14,12 @@ import {
   Plus,
   Info,
   Broadcast,
+  CircleNotch,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import { loadStudioPreferences } from '@/lib/studioSettings';
+import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia';
 import {
   submitVisualJob,
   type VisualTransferScope,
@@ -116,6 +118,19 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const [outputFile, setOutputFile] = useState<string | null>(null);
   const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
   const [outputPreviewOpen, setOutputPreviewOpen] = useState(false);
+  const [downloadingOutput, setDownloadingOutput] = useState(false);
+
+  const handleDownloadOutput = async () => {
+    if (!outputVideoUrl || !outputFile || downloadingOutput) return;
+    setDownloadingOutput(true);
+    try {
+      const filename = sanitizeDownloadFilename(outputFile, 'mp4');
+      await downloadMediaFile(outputVideoUrl, filename);
+      toast.success('Download started', { description: filename });
+    } finally {
+      setDownloadingOutput(false);
+    }
+  };
 
   const activeSourcePreview = hasCustomSource
     ? sourcePreview
@@ -503,16 +518,19 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
               <div className="flex items-center gap-2">
                 {outputVideoUrl && (
-                  <a
-                    href={outputVideoUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    download={outputFile}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs sm:text-sm font-semibold transition-colors tactile-press"
+                  <button
+                    type="button"
+                    disabled={downloadingOutput}
+                    onClick={() => void handleDownloadOutput()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press"
                   >
-                    <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-                    <span>Download MP4</span>
-                  </a>
+                    {downloadingOutput ? (
+                      <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+                    )}
+                    <span>{downloadingOutput ? 'Downloading…' : 'Download MP4'}</span>
+                  </button>
                 )}
 
                 {onOpenInCreate && (
@@ -845,16 +863,19 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               </button>
 
               {outputVideoUrl ? (
-                <a
-                  href={outputVideoUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  download={outputFile}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink transition-colors"
+                <button
+                  type="button"
+                  disabled={downloadingOutput}
+                  onClick={() => void handleDownloadOutput()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong hover:border-ink disabled:opacity-60 text-xs font-semibold text-ink transition-colors"
                 >
-                  <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-                  <span>Download</span>
-                </a>
+                  {downloadingOutput ? (
+                    <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+                  )}
+                  <span>{downloadingOutput ? 'Downloading…' : 'Download'}</span>
+                </button>
               ) : (
                 <button
                   type="button"

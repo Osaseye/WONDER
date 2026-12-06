@@ -8,9 +8,15 @@ import {
   DownloadSimple,
   ShieldCheck,
   X,
+  CircleNotch,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import type { StudioRender } from '@/data/studioVoices';
+import {
+  downloadMediaFile,
+  inferMediaExtension,
+  sanitizeDownloadFilename,
+} from '@/lib/downloadMedia';
 
 interface StudioTransportDockProps {
   render: StudioRender;
@@ -30,6 +36,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   const reduce = useReducedMotion();
   const [currentTime, setCurrentTime] = useState(0);
   const [realDurationSec, setRealDurationSec] = useState<number | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const onPauseRef = useRef(onPause);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const effectiveDuration = realDurationSec && realDurationSec > 0 ? realDurationSec : render.durationSec;
@@ -110,16 +117,22 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
     if (audioRef.current) audioRef.current.currentTime = next;
   };
 
-  const handleExportDownload = () => {
+  const handleExportDownload = async () => {
+    if (downloading) return;
+    const fallbackExt = render.format.includes('MP3') ? 'mp3' : 'wav';
     if (render.audioUrl) {
-      const link = document.createElement('a');
-      link.href = render.audioUrl;
-      link.target = '_blank';
-      link.rel = 'noreferrer';
-      link.download = `${render.title}.${render.format.includes('MP3') ? 'mp3' : 'wav'}`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      setDownloading(true);
+      try {
+        const ext = inferMediaExtension(render.audioUrl, fallbackExt);
+        const filename = sanitizeDownloadFilename(render.title, ext);
+        await downloadMediaFile(render.audioUrl, filename);
+        toast.success('Download started', {
+          description: `${filename} (${render.format})`,
+        });
+      } finally {
+        setDownloading(false);
+      }
+      return;
     }
     toast.success('Export ready', {
       description: `Downloading ${render.title} (${render.format}).`,
@@ -249,12 +262,19 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
           <button
             type="button"
             data-wonder-target="export-btn"
-            onClick={handleExportDownload}
-            aria-label="Export audio"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-canvas-recessed border border-line-strong text-xs font-semibold text-ink transition-colors tactile-press"
+            disabled={downloading}
+            onClick={() => void handleExportDownload()}
+            aria-label={downloading ? 'Downloading audio' : 'Export audio'}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-canvas-recessed disabled:opacity-60 border border-line-strong text-xs font-semibold text-ink transition-colors tactile-press"
           >
-            <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Export</span>
+            {downloading ? (
+              <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {downloading ? 'Downloading…' : 'Export'}
+            </span>
           </button>
 
           <button
