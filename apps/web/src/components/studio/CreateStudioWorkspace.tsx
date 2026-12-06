@@ -2056,23 +2056,18 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const isCompactH = !isMobile && viewportH < 770;
   const isUltraCompactH = !isMobile && viewportH < 675;
 
-  const editingMonitorClass = isUltraCompactH
+  // Keep mobile proportions untouched (user confirmed perfect); give desktop editors a generous, viewport-adaptive monitor
+  const editingMonitorClass = isMobile
     ? aspect === '9:16'
-      ? 'h-[138px] aspect-[9/16]'
+      ? 'h-[210px] aspect-[9/16]'
       : aspect === '1:1'
-        ? 'h-[134px] aspect-square'
-        : 'h-[132px] aspect-[16/9]'
-    : isCompactH
-      ? aspect === '9:16'
-        ? 'h-[168px] aspect-[9/16]'
-        : aspect === '1:1'
-          ? 'h-[162px] aspect-square'
-          : 'h-[156px] aspect-[16/9]'
-      : aspect === '9:16'
-        ? 'h-[210px] sm:h-[206px] aspect-[9/16]'
-        : aspect === '1:1'
-          ? 'h-[200px] sm:h-[200px] aspect-square'
-          : 'w-full max-w-[380px] sm:w-auto sm:h-[192px] sm:max-w-full aspect-[16/9]';
+        ? 'h-[200px] aspect-square'
+        : 'w-full max-w-[380px] aspect-[16/9]'
+    : aspect === '9:16'
+      ? 'h-[clamp(250px,42dvh,450px)] aspect-[9/16]'
+      : aspect === '1:1'
+        ? 'h-[clamp(230px,40dvh,430px)] aspect-square'
+        : 'h-[clamp(220px,38dvh,420px)] max-w-[min(92vw,760px)] aspect-[16/9]';
 
   const playbackMonitorClass =
     aspect === '9:16'
@@ -2347,13 +2342,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           </div>
         )}
 
-        {/* 9:16 Social Safe-Zone Ghost Overlay (TikTok / Reels / Shorts UI Zones, Edit Mode Only) */}
+        {/* 9:16 Social Safe-Zone Ghost Overlay (TikTok / Reels / Shorts UI Guides, Edit Mode Only) */}
         {showSafeZones && aspect === '9:16' && !playing && (
-          <div className="pointer-events-none absolute inset-0 z-15" aria-hidden="true">
-            <div className="absolute top-0 right-0 bottom-[22%] w-[16%] bg-ink/25 border-l border-dashed border-white/60" />
-            <div className="absolute inset-x-0 bottom-0 h-[22%] bg-ink/25 border-t border-dashed border-white/60 flex items-end justify-center pb-1">
-              <span className="font-mono text-[8px] uppercase tracking-wider text-white/90">
-                Social UI Safe Zone
+          <div className="pointer-events-none absolute inset-0 z-15 overflow-hidden" aria-hidden="true">
+            {/* Top status / header margin */}
+            <div className="absolute inset-x-0 top-0 h-[10%] bg-black/10 border-b border-dashed border-white/75" />
+            {/* Right social action icons column */}
+            <div className="absolute top-[10%] right-0 bottom-[20%] w-[16%] bg-black/10 border-l border-dashed border-white/75" />
+            {/* Bottom caption & handle zone */}
+            <div className="absolute inset-x-0 bottom-0 h-[20%] bg-black/10 border-t border-dashed border-white/75 flex items-center justify-center px-1">
+              <span className="px-1.5 py-0.5 rounded bg-black/45 font-mono text-[8px] sm:text-[9px] uppercase tracking-wider text-white/95 truncate max-w-full">
+                Safe Area
               </span>
             </div>
           </div>
