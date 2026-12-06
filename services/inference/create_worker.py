@@ -591,6 +591,20 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
     resolution = str(edl.get("resolution") or data.get("resolution") or "1080p")
     width, height = RESOLUTION_MAP.get((aspect, resolution), (1920, 1080))
     v2_layout_mode = str(edl.get("v2LayoutMode") or data.get("v2LayoutMode") or "cutaway").lower()
+    raw_pip_placement = edl.get("pipPlacement") or data.get("pipPlacement") or {}
+    if not isinstance(raw_pip_placement, dict):
+        raw_pip_placement = {}
+    pip_corner = str(raw_pip_placement.get("corner") or "bottom-right").lower()
+    try:
+        pip_scale_pct = max(20.0, min(48.0, float(raw_pip_placement.get("scalePct") or 30.0)))
+    except (TypeError, ValueError):
+        pip_scale_pct = 30.0
+    pip_overlay_coords = {
+        "top-left": "28:28",
+        "top-right": "W-w-28:28",
+        "bottom-left": "28:H-h-28",
+        "bottom-right": "W-w-28:H-h-28",
+    }.get(pip_corner, "W-w-28:H-h-28")
 
     raw_v1_segments: list[dict[str, Any]] = list(edl.get("v1Segments") or data.get("v1Segments") or [])
     raw_v2_segments: list[dict[str, Any]] = list(edl.get("v2Segments") or data.get("v2Segments") or [])
@@ -643,8 +657,9 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     if resolved is not None:
                         v1_specs.append({"path": resolved, "seg": {"trimIn": 0.0}})
 
-            # Normalize and concatenate V1 segments
+            # Normalize and concatenate V1 segments (with optional xfade seam transitions)
             norm_v1_paths: list[Path] = []
+            norm_v1_meta: list[dict[str, Any]] = []
             vf_fill = (
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},setsar=1,fps=30,format=yuv420p"
@@ -727,40 +742,135 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                             str(norm_p),
                         ]
                     )
+                norm_info = _probe_media_info(norm_p)
+                actual_dur = max(0.25, norm_info["duration"] or clip_dur)
+                t_in = str(seg.get("transitionIn") or "none").lower()
+                try:
+                    t_dur = max(0.0, min(1.5, float(seg.get("transitionDurationSec") or 0.0)))
+                except (TypeError, ValueError):
+                    t_dur = 0.0
                 norm_v1_paths.append(norm_p)
+                norm_v1_meta.append(
+                    {
+                        "path": norm_p,
+                        "duration": actual_dur,
+                        "transition_in": t_in,
+                        "transition_dur": t_dur,
+                    }
+                )
 
             v1_base_path = tmp / "v1_base.mp4"
             if len(norm_v1_paths) == 1:
                 v1_base_path = norm_v1_paths[0]
             elif len(norm_v1_paths) > 1:
-                concat_txt = tmp / "v1_concat.txt"
-                concat_txt.write_text(
-                    "\n".join(f"file '{p.as_posix()}'" for p in norm_v1_paths),
-                    encoding="utf-8",
+                xfade_map = {
+                    "dissolve": "fade",
+                    "fade_black": "fadeblack",
+                    "fade_white": "fadewhite",
+                }
+                has_transitions = any(
+                    m["transition_in"] in xfade_map and m["transition_dur"] >= 0.1
+                    for m in norm_v1_meta[1:]
                 )
-                _run_ffmpeg(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-f",
-                        "concat",
-                        "-safe",
-                        "0",
-                        "-i",
-                        str(concat_txt),
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "ultrafast",
-                        "-crf",
-                        "18",
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "192k",
-                        str(v1_base_path),
-                    ]
-                )
+                xfade_ok = False
+                if has_transitions:
+                    try:
+                        xf_cmd = ["ffmpeg", "-y"]
+                        for m in norm_v1_meta:
+                            xf_cmd += ["-i", str(m["path"])]
+                        xf_filters: list[str] = []
+                        for i_idx in range(len(norm_v1_meta)):
+                            xf_filters.append(
+                                f"[{i_idx}:v]settb=AVTB,fps=30,format=yuv420p[xv{i_idx}]"
+                            )
+                            xf_filters.append(
+                                f"[{i_idx}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[xa{i_idx}]"
+                            )
+                        cur_v = "[xv0]"
+                        cur_a = "[xa0]"
+                        cum_dur = norm_v1_meta[0]["duration"]
+                        for step_i in range(1, len(norm_v1_meta)):
+                            nxt = norm_v1_meta[step_i]
+                            raw_t = nxt["transition_in"]
+                            xf_name = xfade_map.get(raw_t)
+                            max_safe = max(0.05, min(cum_dur * 0.45, nxt["duration"] * 0.45))
+                            td = min(nxt["transition_dur"], max_safe) if xf_name else 0.0
+                            out_v = f"[xvo{step_i}]"
+                            out_a = f"[xao{step_i}]"
+                            if xf_name and td >= 0.08:
+                                offset = max(0.05, cum_dur - td)
+                                xf_filters.append(
+                                    f"{cur_v}[xv{step_i}]xfade=transition={xf_name}:duration={td:.3f}:offset={offset:.3f}{out_v}"
+                                )
+                                xf_filters.append(
+                                    f"{cur_a}[xa{step_i}]acrossfade=d={td:.3f}:c1=tri:c2=tri{out_a}"
+                                )
+                                cum_dur = offset + nxt["duration"]
+                            else:
+                                xf_filters.append(
+                                    f"{cur_v}[xv{step_i}]concat=n=2:v=1:a=0{out_v}"
+                                )
+                                xf_filters.append(
+                                    f"{cur_a}[xa{step_i}]concat=n=2:v=0:a=1{out_a}"
+                                )
+                                cum_dur = cum_dur + nxt["duration"]
+                            cur_v = out_v
+                            cur_a = out_a
+                        xf_cmd += [
+                            "-filter_complex",
+                            ";".join(xf_filters),
+                            "-map",
+                            cur_v,
+                            "-map",
+                            cur_a,
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "18",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            str(v1_base_path),
+                        ]
+                        _run_ffmpeg(xf_cmd)
+                        xfade_ok = True
+                    except Exception as xf_exc:
+                        print(f"[WONDER CreateEngine] xfade fallback to concat: {xf_exc}")
+
+                if not xfade_ok:
+                    concat_txt = tmp / "v1_concat.txt"
+                    concat_txt.write_text(
+                        "\n".join(f"file '{p.as_posix()}'" for p in norm_v1_paths),
+                        encoding="utf-8",
+                    )
+                    _run_ffmpeg(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-f",
+                            "concat",
+                            "-safe",
+                            "0",
+                            "-i",
+                            str(concat_txt),
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "18",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            str(v1_base_path),
+                        ]
+                    )
             else:
                 # Estimate timeline duration if audio/V2 segments exist, else clean 4s branded master
                 est_dur = 4.0
@@ -851,7 +961,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 v2_cmd = ["ffmpeg", "-y", "-i", str(v1_base_path)]
                 filter_parts: list[str] = []
                 prev_v = "[0:v]"
-                pip_w = max(64, (int(round(width * 0.30)) // 2) * 2)
+                pip_w = max(64, (int(round(width * (pip_scale_pct / 100.0))) // 2) * 2)
 
                 for j, v2_item in enumerate(valid_v2):
                     in_idx = j + 1
@@ -872,7 +982,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                             f"setpts=PTS-STARTPTS+{t_start:.3f}/TB[v2s_{j}]"
                         )
                         filter_parts.append(
-                            f"{prev_v}[v2s_{j}]overlay=W-w-28:H-h-28:eof_action=pass:"
+                            f"{prev_v}[v2s_{j}]overlay={pip_overlay_coords}:eof_action=pass:"
                             f"enable='between(t,{t_start:.3f},{t_end:.3f})'[vo_{j}]"
                         )
                     else:
@@ -947,14 +1057,25 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     continue
                 eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
                 eff_dur = max(0.1, eff_end - trim_in)
+                try:
+                    fade_in_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeInSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fade_in_sec = 0.0
+                try:
+                    fade_out_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeOutSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fade_out_sec = 0.0
                 a1_intervals.append((t_start, t_start + eff_dur))
                 resolved_a1.append(
                     {
                         "path": resolved,
                         "trim_in": trim_in,
                         "trim_out": eff_end,
+                        "eff_dur": eff_dur,
                         "delay_ms": int(round(t_start * 1000)),
                         "volume": vol,
+                        "fade_in": fade_in_sec,
+                        "fade_out": fade_out_sec,
                     }
                 )
 
@@ -985,14 +1106,26 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 if t_start >= total_duration:
                     continue
                 eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
+                eff_dur = max(0.1, eff_end - trim_in)
+                try:
+                    fade_in_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeInSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fade_in_sec = 0.0
+                try:
+                    fade_out_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeOutSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fade_out_sec = 0.0
                 resolved_a2.append(
                     {
                         "path": resolved,
                         "trim_in": trim_in,
                         "trim_out": eff_end,
+                        "eff_dur": eff_dur,
                         "delay_ms": int(round(t_start * 1000)),
                         "volume": vol,
                         "duck": auto_duck_a2 and (seg.get("duckUnderA1", True) is not False),
+                        "fade_in": fade_in_sec,
+                        "fade_out": fade_out_sec,
                     }
                 )
 
@@ -1031,6 +1164,12 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
 
             for m, a1_item in enumerate(resolved_a1):
                 audio_cmd += ["-i", str(a1_item["path"])]
+                fade_clauses = ""
+                if a1_item["fade_in"] > 0.02:
+                    fade_clauses += f",afade=t=in:st=0:d={a1_item['fade_in']:.3f}"
+                if a1_item["fade_out"] > 0.02:
+                    fo_start = max(0.0, a1_item["eff_dur"] - a1_item["fade_out"])
+                    fade_clauses += f",afade=t=out:st={fo_start:.3f}:d={a1_item['fade_out']:.3f}"
                 delay_clause = (
                     f",adelay={a1_item['delay_ms']}:all=1"
                     if a1_item["delay_ms"] > 0
@@ -1040,7 +1179,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     f"[{next_in}:a]atrim=start={a1_item['trim_in']:.3f}:end={a1_item['trim_out']:.3f},"
                     f"asetpts=PTS-STARTPTS,aresample=48000,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    f"volume={a1_item['volume']:.3f}{delay_clause}[a1_{m}]"
+                    f"volume={a1_item['volume']:.3f}{fade_clauses}{delay_clause}[a1_{m}]"
                 )
                 mix_labels.append(f"[a1_{m}]")
                 next_in += 1
@@ -1050,6 +1189,12 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
             )
             for n, a2_item in enumerate(resolved_a2):
                 audio_cmd += ["-i", str(a2_item["path"])]
+                fade_clauses = ""
+                if a2_item["fade_in"] > 0.02:
+                    fade_clauses += f",afade=t=in:st=0:d={a2_item['fade_in']:.3f}"
+                if a2_item["fade_out"] > 0.02:
+                    fo_start = max(0.0, a2_item["eff_dur"] - a2_item["fade_out"])
+                    fade_clauses += f",afade=t=out:st={fo_start:.3f}:d={a2_item['fade_out']:.3f}"
                 delay_clause = (
                     f",adelay={a2_item['delay_ms']}:all=1"
                     if a2_item["delay_ms"] > 0
@@ -1064,7 +1209,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     f"[{next_in}:a]atrim=start={a2_item['trim_in']:.3f}:end={a2_item['trim_out']:.3f},"
                     f"asetpts=PTS-STARTPTS,aresample=48000,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    f"volume={a2_item['volume']:.3f}{delay_clause}{duck_clause}[a2_{n}]"
+                    f"volume={a2_item['volume']:.3f}{fade_clauses}{delay_clause}{duck_clause}[a2_{n}]"
                 )
                 mix_labels.append(f"[a2_{n}]")
                 next_in += 1

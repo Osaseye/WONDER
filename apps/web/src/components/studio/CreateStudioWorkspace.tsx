@@ -27,6 +27,8 @@ import {
   CircleNotch,
   Check,
   PictureInPicture,
+  Eye,
+  CornersOut,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
@@ -53,6 +55,9 @@ import type {
   AudioSegmentSpec,
   CaptionCue,
   ExportTimelineEdl,
+  PipCorner,
+  PipPlacement,
+  SeamTransitionType,
   V2LayoutMode,
   VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
@@ -381,6 +386,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [captionsVisible, setCaptionsVisible] = useState<boolean>(true);
   const [captioning, setCaptioning] = useState<boolean>(false);
   const [captionsSheetOpen, setCaptionsSheetOpen] = useState<boolean>(false);
+
+  // P0–P2 Spatial UX state: PiP 4-corner placement, 9:16 safe-zone ghost, and V1 seam transitions
+  const [pipPlacement, setPipPlacement] = useState<PipPlacement>({
+    corner: 'top-right',
+    scalePct: 32,
+  });
+  const [pipDragging, setPipDragging] = useState<boolean>(false);
+  const [showSafeZones, setShowSafeZones] = useState<boolean>(false);
+  const [transitionTargetSegId, setTransitionTargetSegId] = useState<string | null>(null);
+  const monitorContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Menus & Drop Reorder state
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -1957,6 +1972,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           trimOut: seg.trimOut,
           timelineStartSec: seg.timelineStartSec,
           layoutMode: v2LayoutMode,
+          transitionIn: seg.transitionIn ?? 'none',
+          transitionDurationSec: seg.transitionDurationSec ?? 0.4,
         });
 
         const mapA = (
@@ -1977,12 +1994,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           volume: Number(Math.max(0, Math.min(2, seg.volume * masterVol)).toFixed(3)),
           muted: Boolean(seg.muted),
           duckUnderA1: isA2 ? autoDuckA2 : false,
+          fadeInSec: seg.fadeInSec ?? 0,
+          fadeOutSec: seg.fadeOutSec ?? 0,
         });
 
         const edl: ExportTimelineEdl & { muteV1Audio?: boolean } = {
           aspectRatio: aspect,
           resolution,
           v2LayoutMode,
+          pipPlacement,
           v1Segments: (cloudV1.length > 0 ? cloudV1 : cloudV2).map(mapV),
           v2Segments: cloudV1.length > 0 ? cloudV2.map(mapV) : [],
           a1Segments: cloudA1.map((s) => mapA(s, a1MasterVolume, false)),
@@ -2109,10 +2129,99 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   );
   const a2Height = Math.round((isMobile ? 44 : 44) * compactScale);
 
-  const v1Top = hasV2 ? '20%' : hasA2 ? '25%' : '32%';
-  const v2Top = hasA2 ? '45%' : '54%';
-  const a1Top = hasV2 ? (hasA2 ? '68%' : '80%') : hasA2 ? '63%' : '77%';
-  const a2Top = hasV2 ? '88%' : '86%';
+  // True Painter's Z-Order Spine: T1 Captions (Top) ↑ V2 Overlay ↑ V1 Main Spine ── A1 Dialogue ↓ A2 Music
+  const hasT1 = captions.length > 0 && captionsVisible;
+  const v2Top = hasT1 ? '25%' : '20%';
+  const v1Top = hasV2 ? (hasT1 ? '49%' : '46%') : hasT1 ? '36%' : hasA2 ? '28%' : '33%';
+  const a1Top = hasV2 ? (hasA2 ? '72%' : '80%') : hasA2 ? '66%' : '77%';
+  const a2Top = hasV2 ? '89%' : '87%';
+
+  const updateSegmentTransition = (
+    segId: string,
+    transitionIn: SeamTransitionType,
+    durationSec = 0.4,
+    applyAll = false
+  ) => {
+    pushHistory();
+    setV1Segments((prev) =>
+      prev.map((seg, idx) => {
+        if (idx === 0) return seg;
+        if (applyAll || seg.segmentId === segId) {
+          return {
+            ...seg,
+            transitionIn,
+            transitionDurationSec: transitionIn === 'none' ? 0 : durationSec,
+          };
+        }
+        return seg;
+      })
+    );
+    toast.success(
+      transitionIn === 'none'
+        ? 'Seam reset to Hard Cut'
+        : applyAll
+          ? `Applied ${transitionIn.replace('_', ' ')} to all cuts`
+          : `Transition set: ${transitionIn.replace('_', ' ')}`
+    );
+  };
+
+  const updateAudioFade = (
+    track: 'audio' | 'audio2',
+    segId: string,
+    fadeInSec: number,
+    fadeOutSec: number
+  ) => {
+    const setter = track === 'audio' ? setA1Segments : setA2Segments;
+    setter((prev) =>
+      prev.map((s) =>
+        s.segmentId === segId
+          ? {
+              ...s,
+              fadeInSec: Number(Math.max(0, Math.min(3, fadeInSec)).toFixed(1)),
+              fadeOutSec: Number(Math.max(0, Math.min(3, fadeOutSec)).toFixed(1)),
+            }
+          : s
+      )
+    );
+  };
+
+  const cyclePipCorner = () => {
+    const order: PipCorner[] = ['top-right', 'top-left', 'bottom-right', 'bottom-left'];
+    setPipPlacement((prev) => {
+      const nextCorner = order[(order.indexOf(prev.corner) + 1) % order.length];
+      return { ...prev, corner: nextCorner };
+    });
+  };
+
+  const isA1ActiveAtRange = (startSec: number, endSec: number): boolean => {
+    if (!autoDuckA2 || a1MasterVolume <= 0.01) return false;
+    return a1Segments.some((seg) => {
+      if (seg.muted || seg.volume <= 0.01) return false;
+      const segStart = seg.timelineStartSec;
+      const segEnd = segStart + Math.max(0.5, seg.trimOut - seg.trimIn);
+      return segEnd > startSec + 0.05 && segStart < endSec - 0.05;
+    });
+  };
+
+  const effectivePipCorner: PipCorner =
+    pipPlacement.corner === 'bottom-right' && captions.length > 0 && captionsVisible
+      ? 'top-right'
+      : pipPlacement.corner;
+
+  const pipCornerPosClass: Record<PipCorner, string> = {
+    'top-left': 'top-2.5 left-2.5',
+    'top-right': 'top-2.5 right-2.5',
+    'bottom-left': 'bottom-2.5 left-2.5',
+    'bottom-right': 'bottom-2.5 right-2.5',
+  };
+
+  const transitionTargetSegment = useMemo(
+    () =>
+      transitionTargetSegId
+        ? v1Segments.find((s) => s.segmentId === transitionTargetSegId)
+        : undefined,
+    [transitionTargetSegId, v1Segments]
+  );
 
   const menuTargetItem = contextMenu
     ? getTrackTiles(contextMenu.track)[contextMenu.index]
@@ -2190,23 +2299,84 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         )}
 
         {showCornerPip && (
-          <div className="absolute bottom-2.5 right-2.5 w-[32%] aspect-video rounded-xl border border-white/80 shadow-studio overflow-hidden bg-black z-10">
+          <div
+            onPointerDown={(e) => {
+              if (playing) return;
+              e.stopPropagation();
+              setActiveTrack('video2');
+              setPipDragging(true);
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!pipDragging || !monitorContainerRef.current) return;
+              const rect = monitorContainerRef.current.getBoundingClientRect();
+              const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+              const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+              const corner: PipCorner =
+                ry < 0.5
+                  ? rx < 0.5
+                    ? 'top-left'
+                    : 'top-right'
+                  : rx < 0.5
+                    ? 'bottom-left'
+                    : 'bottom-right';
+              setPipPlacement((prev) => (prev.corner === corner ? prev : { ...prev, corner }));
+            }}
+            onPointerUp={(e) => {
+              if (!pipDragging) return;
+              setPipDragging(false);
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+            }}
+            title="Drag PiP to snap to any corner"
+            style={{ width: `${pipPlacement.scalePct}%` }}
+            className={`absolute ${pipCornerPosClass[effectivePipCorner]} aspect-video rounded-xl border shadow-studio overflow-hidden bg-black z-10 transition-all duration-150 ${
+              !playing ? 'cursor-grab active:cursor-grabbing' : ''
+            } ${
+              activeTrack === 'video2' || pipDragging
+                ? 'border-white ring-2 ring-ink/80'
+                : 'border-white/80'
+            }`}
+          >
             {v2VideoSrc ? (
               <video
                 ref={v2VideoElRef}
                 src={v2VideoSrc}
                 muted
                 playsInline
-                className="w-full h-full object-cover object-top"
+                className="w-full h-full object-cover object-top pointer-events-none"
               />
             ) : (
               <img
                 src={v2FallbackImg}
                 alt={`V2 PiP ${formatTime(clampedTimeSec)}`}
                 style={{ objectPosition: currentV2Tile?.objectPos ?? '50% 16%' }}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover pointer-events-none"
               />
             )}
+          </div>
+        )}
+
+        {/* Magnetic Center Snap Guides while dragging PiP */}
+        {pipDragging && !playing && (
+          <div className="pointer-events-none absolute inset-0 z-15" aria-hidden="true">
+            <span className="absolute left-1/2 inset-y-0 w-[1px] border-l border-dashed border-white/75" />
+            <span className="absolute top-1/2 inset-x-0 h-[1px] border-t border-dashed border-white/75" />
+          </div>
+        )}
+
+        {/* 9:16 Social Safe-Zone Ghost Overlay (TikTok / Reels / Shorts UI Zones, Edit Mode Only) */}
+        {showSafeZones && aspect === '9:16' && !playing && (
+          <div className="pointer-events-none absolute inset-0 z-15" aria-hidden="true">
+            <div className="absolute top-0 right-0 bottom-[22%] w-[16%] bg-ink/25 border-l border-dashed border-white/60" />
+            <div className="absolute inset-x-0 bottom-0 h-[22%] bg-ink/25 border-t border-dashed border-white/60 flex items-end justify-center pb-1">
+              <span className="font-mono text-[8px] uppercase tracking-wider text-white/90">
+                Social UI Safe Zone
+              </span>
+            </div>
           </div>
         )}
 
@@ -2487,6 +2657,22 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               >
                 {resolution}
               </button>
+
+              {aspect === '9:16' && (
+                <button
+                  type="button"
+                  onClick={() => setShowSafeZones((prev) => !prev)}
+                  title="Toggle 9:16 TikTok / Reels / Shorts safe-zone ghost overlay"
+                  className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full font-mono text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                    showSafeZones
+                      ? 'bg-ink text-white border-ink'
+                      : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
+                  }`}
+                >
+                  <Eye weight="bold" className="w-3 h-3 shrink-0" />
+                  <span className="hidden sm:inline">Safe</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
@@ -2557,9 +2743,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 2. COMPACT PREVIEW MONITOR (V1 + V2 Cutaway/PiP + Synchronized Captions) */}
+          {/* 2. COMPACT PREVIEW MONITOR (V1 + V2 Cutaway/PiP + Safe Zones + Synchronized Captions) */}
           <div className="shrink-0 flex items-center justify-center pt-0.5">
             <div
+              ref={monitorContainerRef}
               className={`relative rounded-2xl overflow-hidden bg-canvas-recessed border border-line transition-all duration-300 ${editingMonitorClass}`}
             >
               {renderMonitorContent()}
@@ -2729,6 +2916,53 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           )}
 
+          {/* 3B. DaVinci Cut-Page 6px Full-Sequence Macro Scrub Hairline */}
+          <div
+            role="slider"
+            aria-label="Timeline macro scrubber"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(totalDurationSec)}
+            aria-valuenow={Math.round(clampedTimeSec)}
+            tabIndex={0}
+            onPointerDown={(e) => {
+              setPlaying(false);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              setPlayheadSec(ratio * totalDurationSec);
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons !== 1) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              setPlayheadSec(ratio * totalDurationSec);
+            }}
+            className="relative h-2 w-full rounded-full bg-canvas-recessed border border-line overflow-hidden cursor-pointer shrink-0 select-none touch-none"
+          >
+            {v1Segments.map((seg) => {
+              const dur = Math.max(0.5, seg.trimOut - seg.trimIn);
+              const leftPct = (seg.timelineStartSec / Math.max(0.5, totalDurationSec)) * 100;
+              const widthPct = (dur / Math.max(0.5, totalDurationSec)) * 100;
+              return (
+                <span
+                  key={seg.segmentId}
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${Math.max(1.5, widthPct)}%`,
+                    backgroundColor: seg.color,
+                  }}
+                  className="absolute inset-y-0 opacity-25 border-r border-white"
+                />
+              );
+            })}
+            <span
+              style={{
+                left: `${Math.min(98, (clampedTimeSec / Math.max(0.5, totalDurationSec)) * 100)}%`,
+              }}
+              className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 rounded-full bg-ink"
+            />
+          </div>
+
           {/* 4. MIDDLE CONCAVE 3D CYLINDRICAL VIDEO & AUDIO STAGE */}
           <div className="flex-1 min-h-[132px] sm:min-h-[168px] flex items-center justify-center overflow-hidden">
             <div
@@ -2798,6 +3032,103 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   className="relative w-full h-full"
                   style={{ transformStyle: 'preserve-3d' }}
                 >
+                  {/* T1: TOPMOST CAPTION MICRO-RIBBON (Collapses to 4px hairline arc on compact mobile) */}
+                  {hasT1 &&
+                    captions.map((cue) => {
+                      const cueCenterSec = (cue.startSec + cue.endSec) * 0.5;
+                      const cueTileIdx = cueCenterSec;
+                      const dist = cueTileIdx - clampedPos;
+                      if (Math.abs(dist) > 4.6) return null;
+                      const angleDeg = -(dist * STEP_DEG);
+                      const isActiveCue =
+                        clampedTimeSec >= cue.startSec && clampedTimeSec <= cue.endSec;
+                      const fade = Math.max(
+                        0.3,
+                        1 - Math.max(0, Math.abs(dist) - 3.0) * 0.45
+                      );
+                      return (
+                        <button
+                          key={cue.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (dragRef.current.moved) return;
+                            setPlayheadSec(cue.startSec);
+                            setCaptionsSheetOpen(true);
+                          }}
+                          title={`Caption: ${cue.text}`}
+                          style={{
+                            width: `${Math.max(panelW * 0.9, Math.min(panelW * 2.1, (cue.endSec - cue.startSec) * panelW * 0.85))}px`,
+                            height: isMobile ? '6px' : '18px',
+                            left: '50%',
+                            top: '8%',
+                            opacity: fade,
+                            transformOrigin: 'center center',
+                            transform: `translate(-50%, -50%) translateZ(${cylinderR}px) rotateY(${angleDeg}deg) translateZ(-${cylinderR}px)`,
+                            backfaceVisibility: 'hidden',
+                          }}
+                          className={`absolute rounded-full border px-1.5 flex items-center justify-center overflow-hidden transition-colors ${
+                            isActiveCue
+                              ? 'bg-ink text-white border-ink'
+                              : 'bg-white text-ink border-ink/50 hover:border-ink'
+                          }`}
+                        >
+                          {!isMobile && (
+                            <span className="font-mono text-[8.5px] font-semibold truncate">
+                              {cue.text}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                  {/* V1 SEAM TRANSITION PILLS (Positioned cleanly inside WONDER's 3.4° splitGapDeg) */}
+                  {v1Splits.map((splitIdx) => {
+                    const dist = splitIdx - 0.5 - clampedPos;
+                    if (Math.abs(dist) > 4.4) return null;
+                    const segAtSplit = frames[splitIdx];
+                    if (!segAtSplit) return null;
+                    const v1Seg = v1Segments.find((s) => s.segmentId === segAtSplit.segmentId);
+                    const hasTrans = Boolean(v1Seg?.transitionIn && v1Seg.transitionIn !== 'none');
+                    const splitGapBefore = v1Splits.filter((s) => s < splitIdx).length * 3.4;
+                    const activeSplitDeg =
+                      v1Splits.filter((s) => s <= clampedPos).length * 3.4;
+                    const seamAngleDeg = -(
+                      dist * STEP_DEG +
+                      (splitGapBefore + 1.7 - activeSplitDeg)
+                    );
+                    return (
+                      <button
+                        key={`seam-${segAtSplit.segmentId}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (dragRef.current.moved) return;
+                          setTransitionTargetSegId(segAtSplit.segmentId);
+                        }}
+                        title={
+                          hasTrans
+                            ? `Transition: ${v1Seg?.transitionIn} (${v1Seg?.transitionDurationSec ?? 0.4}s)`
+                            : 'Add seam transition (Dissolve / Fade)'
+                        }
+                        style={{
+                          left: '50%',
+                          top: v1Top,
+                          transformOrigin: 'center center',
+                          transform: `translate(-50%, -50%) translateZ(${cylinderR + 2}px) rotateY(${seamAngleDeg}deg) translateZ(-${cylinderR + 2}px)`,
+                          backfaceVisibility: 'hidden',
+                        }}
+                        className={`absolute z-20 w-[18px] h-[18px] rounded-md border flex items-center justify-center font-mono text-[9px] font-bold shadow-studio transition-colors ${
+                          hasTrans
+                            ? 'bg-ink text-white border-ink'
+                            : 'bg-white text-ink border-ink/70 hover:bg-ink hover:text-white'
+                        }`}
+                      >
+                        {hasTrans ? '⧉' : '|'}
+                      </button>
+                    );
+                  })}
+
                   {/* V1: MAIN VIDEO RIBBON */}
                   {frames.map((frame, idx) => {
                     const dist = idx - clampedPos;
@@ -3003,11 +3334,20 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     );
                   })}
 
-                  {/* A2: STACKED MUSIC / BED RIBBON */}
+                  {/* A2: STACKED MUSIC / BED RIBBON (Live Auto-Duck Attenuation + Corner Fade Flags + Beat Dots) */}
                   {audioSlices2.map((slice, idx) => {
                     const dist = idx - clampedPos;
                     if (Math.abs(dist) > 4.6) return null;
                     const isSegStart = a2Splits.includes(idx);
+                    const isSegEnd =
+                      idx === audioSlices2.length - 1 ||
+                      audioSlices2[idx + 1]?.segmentId !== slice.segmentId;
+                    const a2SegObj = a2Segments.find((s) => s.segmentId === slice.segmentId);
+                    const isDucked = isA1ActiveAtRange(slice.startSec, slice.endSec);
+                    const hasFadeIn = Boolean(isSegStart && (a2SegObj?.fadeInSec ?? 0) > 0);
+                    const hasFadeOut = Boolean(isSegEnd && (a2SegObj?.fadeOutSec ?? 0) > 0);
+                    const peakEnergy = Math.max(...slice.bars, 0);
+                    const hasBeatTransient = peakEnergy >= 72 && !slice.stopped;
                     const splitGapDeg = a2Splits.filter((s) => s <= idx).length * 3.4;
                     const activeSplitDeg =
                       a2Splits.filter((s) => s <= clampedPos).length * 3.4;
@@ -3049,20 +3389,45 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                           className="absolute top-0 inset-x-0 h-[3px]"
                           style={{ backgroundColor: slice.color }}
                         />
+                        {hasFadeIn && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-[3px] left-0 w-0 h-0 border-t-[8px] border-t-ink/80 border-r-[8px] border-r-transparent"
+                          />
+                        )}
+                        {hasFadeOut && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-[3px] right-0 w-0 h-0 border-t-[8px] border-t-ink/80 border-l-[8px] border-l-transparent"
+                          />
+                        )}
                         {slice.stopped ? (
                           <span className="w-full h-[2px] bg-ink/25 rounded-full" />
                         ) : (
                           slice.bars.map((h, bIdx) => (
                             <span
                               key={bIdx}
-                              className="w-[3px] rounded-full"
+                              className="w-[3px] rounded-full transition-[height,opacity] duration-200"
                               style={{
-                                backgroundColor: slice.color,
-                                opacity: activeTrack === 'audio2' ? 0.92 : 0.65,
-                                height: `${Math.max(8, Math.round(h * 0.3))}px`,
+                                backgroundColor: isDucked ? '#71717A' : slice.color,
+                                opacity: isDucked
+                                  ? 0.42
+                                  : activeTrack === 'audio2'
+                                    ? 0.92
+                                    : 0.65,
+                                height: `${Math.max(
+                                  5,
+                                  Math.round(h * (isDucked ? 0.14 : 0.3))
+                                )}px`,
                               }}
                             />
                           ))
+                        )}
+                        {hasBeatTransient && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-ink/40"
+                          />
                         )}
                         {isSegStart && (
                           <span
@@ -3078,7 +3443,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* 5. BALANCED 8-ACTION BOTTOM BAR (Compact 2x4 Grid on Mobile, Single Centered Row on Desktop) */}
+          {/* 5. CONTEXTUAL 8-SLOT BOTTOM BAR (Morphs cleanly by activeTrack: V1 | V2 | A1/A2) */}
           <div className="pt-1 sm:pt-2 border-t border-line shrink-0">
             <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-1 sm:gap-2">
               <button
@@ -3105,34 +3470,115 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                data-wonder-target="create-move-btn"
-                disabled={!canMoveLeft}
-                onClick={() =>
-                  activeSegmentId && moveSegment(activeTrack, activeSegmentId, -1)
-                }
-                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
-              >
-                <ArrowLeft weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
-                  Move ←
-                </span>
-              </button>
+              {activeTrack === 'video2' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setV2LayoutMode((prev) => (prev === 'cutaway' ? 'pip' : 'cutaway'))
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl bg-canvas-recessed text-ink border border-line-strong transition-colors"
+                  >
+                    <PictureInPicture weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      {v2LayoutMode === 'cutaway' ? 'Cutaway' : 'PiP'}
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={!canMoveRight}
-                onClick={() =>
-                  activeSegmentId && moveSegment(activeTrack, activeSegmentId, 1)
-                }
-                className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
-              >
-                <ArrowRight weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
-                  Move →
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={v2LayoutMode !== 'pip'}
+                    onClick={cyclePipCorner}
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <CornersOut weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      Corner
+                    </span>
+                  </button>
+                </>
+              ) : activeTrack === 'audio' || activeTrack === 'audio2' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!activeSegmentObj}
+                    onClick={() => {
+                      if (!activeSegmentObj) return;
+                      const cur = (activeSegmentObj as AudioSegmentSpec).fadeInSec ?? 0;
+                      const next = cur === 0 ? 0.6 : cur < 1.2 ? 1.5 : 0;
+                      updateAudioFade(
+                        activeTrack,
+                        activeSegmentObj.segmentId,
+                        next,
+                        next
+                      );
+                      toast(
+                        next === 0 ? 'Audio fades cleared' : `Fade In/Out set to ${next}s`
+                      );
+                    }}
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <Waveform weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      {((activeSegmentObj as AudioSegmentSpec | undefined)?.fadeInSec ?? 0) > 0
+                        ? `Fade ${(activeSegmentObj as AudioSegmentSpec).fadeInSec}s`
+                        : 'Fade'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeSegmentObj}
+                    onClick={() =>
+                      activeSegmentId &&
+                      toggleAudioMuteSegment(activeTrack, activeSegmentId)
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    {(activeSegmentObj as AudioSegmentSpec | undefined)?.muted ? (
+                      <SpeakerHigh weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    ) : (
+                      <SpeakerSlash weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    )}
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      {(activeSegmentObj as AudioSegmentSpec | undefined)?.muted
+                        ? 'Unmute'
+                        : 'Mute'}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-wonder-target="create-move-btn"
+                    disabled={!canMoveLeft}
+                    onClick={() =>
+                      activeSegmentId && moveSegment(activeTrack, activeSegmentId, -1)
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <ArrowLeft weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      Move ←
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canMoveRight}
+                    onClick={() =>
+                      activeSegmentId && moveSegment(activeTrack, activeSegmentId, 1)
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <ArrowRight weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      Move →
+                    </span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -3489,6 +3935,66 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
                 />
               </div>
+
+              {(trimTarget.track === 'audio' || trimTarget.track === 'audio2') && (
+                <div className="pt-2 border-t border-line grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="trim-fade-in" className="font-medium text-ink">
+                        Fade In
+                      </label>
+                      <span className="font-mono text-ink-secondary tabular-nums">
+                        {((trimSegment as AudioSegmentSpec).fadeInSec ?? 0).toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      id="trim-fade-in"
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.1}
+                      value={(trimSegment as AudioSegmentSpec).fadeInSec ?? 0}
+                      onChange={(e) =>
+                        updateAudioFade(
+                          trimTarget.track as 'audio' | 'audio2',
+                          trimSegment.segmentId,
+                          Number(e.target.value),
+                          (trimSegment as AudioSegmentSpec).fadeOutSec ?? 0
+                        )
+                      }
+                      className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="trim-fade-out" className="font-medium text-ink">
+                        Fade Out
+                      </label>
+                      <span className="font-mono text-ink-secondary tabular-nums">
+                        {((trimSegment as AudioSegmentSpec).fadeOutSec ?? 0).toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      id="trim-fade-out"
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.1}
+                      value={(trimSegment as AudioSegmentSpec).fadeOutSec ?? 0}
+                      onChange={(e) =>
+                        updateAudioFade(
+                          trimTarget.track as 'audio' | 'audio2',
+                          trimSegment.segmentId,
+                          (trimSegment as AudioSegmentSpec).fadeInSec ?? 0,
+                          Number(e.target.value)
+                        )
+                      }
+                      className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
@@ -3513,6 +4019,154 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 className="px-5 py-1.5 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors"
               >
                 Done · Magnetic Ripple
+              </button>
+            </div>
+          </div>
+        )}
+      </StudioModalSheet>
+
+      {/* SEAM TRANSITION PICKER SHEET (V1 Cut-Point Transitions: Hard Cut / Dissolve / Dip) */}
+      <StudioModalSheet
+        open={Boolean(transitionTargetSegment)}
+        onClose={() => setTransitionTargetSegId(null)}
+        ariaLabel="Clip seam transition"
+        maxWidthClass="sm:max-w-sm"
+        zIndexClass="z-40"
+      >
+        {transitionTargetSegment && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-ink truncate">
+                  Transition · {transitionTargetSegment.title}
+                </h3>
+                <p className="font-mono text-[11px] text-ink-secondary tabular-nums mt-0.5">
+                  Applied at incoming V1 cut seam
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransitionTargetSegId(null)}
+                aria-label="Close transition picker"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed shrink-0"
+              >
+                <X weight="bold" className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'none', label: 'Hard Cut', desc: 'Instant frame switch' },
+                  { id: 'dissolve', label: 'Cross Dissolve', desc: 'Smooth blend' },
+                  { id: 'fade_black', label: 'Dip to Black', desc: 'Editorial dark cut' },
+                  { id: 'fade_white', label: 'Dip to White', desc: 'Bright flash cut' },
+                ] as const
+              ).map((opt) => {
+                const active = (transitionTargetSegment.transitionIn ?? 'none') === opt.id;
+                const curDur =
+                  transitionTargetSegment.transitionDurationSec &&
+                  transitionTargetSegment.transitionDurationSec > 0
+                    ? transitionTargetSegment.transitionDurationSec
+                    : 0.5;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      updateSegmentTransition(
+                        transitionTargetSegment.segmentId,
+                        opt.id,
+                        opt.id === 'none' ? 0 : curDur,
+                        false
+                      )
+                    }
+                    className={`p-3 rounded-2xl border text-left transition-colors ${
+                      active
+                        ? 'bg-ink text-white border-ink'
+                        : 'bg-white text-ink border-line hover:border-line-strong'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                    <div
+                      className={`text-[10.5px] mt-0.5 ${
+                        active ? 'text-white/75' : 'text-ink-muted'
+                      }`}
+                    >
+                      {opt.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(transitionTargetSegment.transitionIn ?? 'none') !== 'none' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-ink">Transition Duration</span>
+                  <span className="font-mono text-ink-secondary tabular-nums">
+                    {(transitionTargetSegment.transitionDurationSec ?? 0.5).toFixed(1)}s
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {[0.3, 0.5, 0.8, 1.2].map((dur) => {
+                    const isActive =
+                      Math.abs((transitionTargetSegment.transitionDurationSec ?? 0.5) - dur) <
+                      0.05;
+                    return (
+                      <button
+                        key={dur}
+                        type="button"
+                        onClick={() =>
+                          updateSegmentTransition(
+                            transitionTargetSegment.segmentId,
+                            transitionTargetSegment.transitionIn ?? 'dissolve',
+                            dur,
+                            false
+                          )
+                        }
+                        className={`flex-1 py-1.5 rounded-full font-mono text-[11px] font-semibold border transition-colors ${
+                          isActive
+                            ? 'bg-ink text-white border-ink'
+                            : 'bg-white text-ink border-line hover:border-line-strong'
+                        }`}
+                      >
+                        {dur.toFixed(1)}s
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const curType = transitionTargetSegment.transitionIn ?? 'none';
+                  const curDur =
+                    transitionTargetSegment.transitionDurationSec &&
+                    transitionTargetSegment.transitionDurationSec > 0
+                      ? transitionTargetSegment.transitionDurationSec
+                      : 0.5;
+                  updateSegmentTransition(
+                    transitionTargetSegment.segmentId,
+                    curType,
+                    curType === 'none' ? 0 : curDur,
+                    true
+                  );
+                }}
+                className="px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-medium text-ink transition-colors"
+              >
+                Apply to All Cuts
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTransitionTargetSegId(null)}
+                className="px-5 py-1.5 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors"
+              >
+                Done
               </button>
             </div>
           </div>

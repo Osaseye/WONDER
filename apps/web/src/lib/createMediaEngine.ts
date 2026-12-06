@@ -619,6 +619,7 @@ export class StudioRealtimeAudioMixer {
       a1Segments,
       activeA1,
       playing,
+      timeSec,
       safeA1Master,
       1
     );
@@ -628,6 +629,7 @@ export class StudioRealtimeAudioMixer {
       a2Segments,
       activeA2,
       playing,
+      timeSec,
       safeA2Master,
       this.currentDuckGain
     );
@@ -664,6 +666,7 @@ export class StudioRealtimeAudioMixer {
     segments: AudioSegmentSpec[],
     activeMatch: { segment: AudioSegmentSpec; sourceTimeSec: number; index: number } | null,
     playing: boolean,
+    timeSec: number,
     masterVolume: number,
     duckMultiplier: number
   ): void {
@@ -706,7 +709,20 @@ export class StudioRealtimeAudioMixer {
           clamp01(seg.volume) > 0.001
       );
 
-      const computedVolume = clamp01(masterVolume * clamp01(seg.volume) * duckMultiplier);
+      const segDuration = Math.max(0.5, seg.trimOut - seg.trimIn);
+      const segElapsed = Math.max(0, timeSec - seg.timelineStartSec);
+      const segRemaining = Math.max(0, segDuration - segElapsed);
+      let fadeGain = 1;
+      if (seg.fadeInSec && seg.fadeInSec > 0.05 && segElapsed < seg.fadeInSec) {
+        fadeGain = Math.min(fadeGain, clamp01(segElapsed / seg.fadeInSec));
+      }
+      if (seg.fadeOutSec && seg.fadeOutSec > 0.05 && segRemaining < seg.fadeOutSec) {
+        fadeGain = Math.min(fadeGain, clamp01(segRemaining / seg.fadeOutSec));
+      }
+
+      const computedVolume = clamp01(
+        masterVolume * clamp01(seg.volume) * duckMultiplier * fadeGain
+      );
       audio.volume = computedVolume;
       audio.muted = Boolean(seg.muted);
 
