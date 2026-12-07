@@ -385,14 +385,100 @@ def _format_ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+COLOR_LOOK_FILTERS: dict[str, str] = {
+    "warm": "colorbalance=rs=0.08:gs=0.02:bs=-0.06,eq=contrast=1.04:saturation=1.12",
+    "mono": "hue=s=0,eq=contrast=1.18:brightness=0.02",
+    "vivid": "eq=contrast=1.08:saturation=1.32",
+    "cinematic": "colorbalance=rs=-0.03:gs=0.01:bs=0.05,eq=contrast=1.12:saturation=0.92",
+}
+
+
+def _clamp_playback_rate(raw_rate: Any) -> float:
+    try:
+        rate = float(raw_rate)
+    except (TypeError, ValueError):
+        return 1.0
+    if rate != rate:
+        return 1.0
+    return max(0.5, min(2.0, rate))
+
+
+def _clamp_zoom(raw_zoom: Any) -> float:
+    try:
+        zoom = float(raw_zoom)
+    except (TypeError, ValueError):
+        return 1.0
+    if zoom != zoom:
+        return 1.0
+    return max(1.0, min(2.0, zoom))
+
+
+def _clamp_pan_y(raw_pan_y: Any) -> float:
+    try:
+        pan_y = float(raw_pan_y)
+    except (TypeError, ValueError):
+        return 50.0
+    if pan_y != pan_y:
+        return 50.0
+    return max(0.0, min(100.0, pan_y))
+
+
+def _build_canvas_video_fc(
+    in_label: str,
+    out_label: str,
+    width: int,
+    height: int,
+    fit_mode: str,
+    zoom: float,
+    pan_y: float,
+    pre_filters: list[str],
+    post_filters: list[str],
+    tag_prefix: str = "cv",
+) -> str:
+    """Build an FFmpeg filter_complex segment for fit / blur / fill canvas framing."""
+    mode = (fit_mode or "fit").lower()
+    if mode == "blur":
+        pre = ",".join(pre_filters)
+        pre_chain = f"{pre}," if pre else ""
+        post = ",".join(post_filters)
+        post_chain = f",{post}" if post else ""
+        return (
+            f"{in_label}{pre_chain}split=2[{tag_prefix}_bg_in][{tag_prefix}_fg_in];"
+            f"[{tag_prefix}_bg_in]scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},boxblur=20:2,setsar=1[{tag_prefix}_bg];"
+            f"[{tag_prefix}_fg_in]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"setsar=1[{tag_prefix}_fg];"
+            f"[{tag_prefix}_bg][{tag_prefix}_fg]overlay=(W-w)/2:(H-h)/2{post_chain}{out_label}"
+        )
+
+    if mode == "fill":
+        scaled_w = max(width, (int(round(width * zoom)) // 2) * 2)
+        scaled_h = max(height, (int(round(height * zoom)) // 2) * 2)
+        pan_frac = pan_y / 100.0
+        frame_filter = (
+            f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height}:(iw-ow)/2:(ih-oh)*{pan_frac:.4f},setsar=1"
+        )
+    else:
+        frame_filter = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+        )
+
+    chain = ",".join(pre_filters + [frame_filter] + post_filters)
+    return f"{in_label}{chain}{out_label}"
+
+
 def _write_ass_subtitles(
     captions: list[dict[str, Any]],
     ass_path: Path,
     width: int,
     height: int,
     aspect: str,
+    caption_style: str = "pill",
+    caption_pos_y: float = 84.0,
 ) -> bool:
-    """Write editorial DejaVu Sans Bold bottom-center .ass subtitles with aspect-safe margins."""
+    """Write editorial DejaVu Sans .ass subtitles with style (pill/outline/minimal) and vertical positioning."""
     valid_cues: list[tuple[float, float, str]] = []
     for cue in captions:
         text = str(cue.get("text") or "").strip()
@@ -415,20 +501,56 @@ def _write_ass_subtitles(
         return False
 
     if aspect == "9:16":
-        font_size = max(40, int(round(width * 0.055)))
-        margin_v = max(140, int(round(height * 0.135)))
+        base_font_size = max(40, int(round(width * 0.055)))
         margin_h = max(64, int(round(width * 0.08)))
     elif aspect == "1:1":
-        font_size = max(38, int(round(height * 0.052)))
-        margin_v = max(72, int(round(height * 0.095)))
+        base_font_size = max(38, int(round(height * 0.052)))
         margin_h = max(64, int(round(width * 0.08)))
     else:
-        font_size = max(38, int(round(height * 0.052)))
-        margin_v = max(64, int(round(height * 0.085)))
+        base_font_size = max(38, int(round(height * 0.052)))
         margin_h = max(80, int(round(width * 0.08)))
 
-    outline_px = max(3, int(round(font_size * 0.085)))
-    shadow_px = max(2, int(round(font_size * 0.04)))
+    try:
+        pos_y = max(10.0, min(90.0, float(caption_pos_y)))
+    except (TypeError, ValueError):
+        pos_y = 84.0
+
+    if pos_y <= 30.0:
+        alignment = 8
+        margin_v = max(24, int(round(height * (pos_y / 100.0))))
+    elif pos_y <= 65.0:
+        alignment = 5
+        margin_v = 0
+    else:
+        alignment = 2
+        margin_v = max(24, int(round(height * ((100.0 - pos_y) / 100.0))))
+
+    style_key = str(caption_style or "pill").lower()
+    if style_key == "outline":
+        font_size = max(38, int(round(base_font_size * 1.04)))
+        bold = -1
+        border_style = 1
+        outline_px = max(4, int(round(font_size * 0.11)))
+        shadow_px = max(2, int(round(font_size * 0.04)))
+        outline_colour = "&H00000000"
+        back_colour = "&H80000000"
+    elif style_key == "minimal":
+        font_size = max(30, int(round(base_font_size * 0.84)))
+        bold = 0
+        border_style = 1
+        outline_px = 1
+        shadow_px = max(2, int(round(font_size * 0.055)))
+        outline_colour = "&H90000000"
+        back_colour = "&H60000000"
+    else:
+        # "pill" (default): BorderStyle=3 opaque dark box
+        font_size = base_font_size
+        bold = -1
+        border_style = 3
+        outline_px = max(8, int(round(font_size * 0.22)))
+        shadow_px = 0
+        outline_colour = "&H330B0A0A"
+        back_colour = "&H800B0A0A"
 
     lines = [
         "[Script Info]",
@@ -442,8 +564,8 @@ def _write_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H00FFFFFF,&H000B0A0A,&H800B0A0A,"
-        f"-1,0,0,0,100,100,0,0,1,{outline_px},{shadow_px},2,{margin_h},{margin_h},{margin_v},1",
+        f"Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H00FFFFFF,{outline_colour},{back_colour},"
+        f"{bold},0,0,0,100,100,0,0,{border_style},{outline_px},{shadow_px},{alignment},{margin_h},{margin_h},{margin_v},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -590,6 +712,9 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
     aspect = str(edl.get("aspectRatio") or data.get("aspectRatio") or "16:9")
     resolution = str(edl.get("resolution") or data.get("resolution") or "1080p")
     width, height = RESOLUTION_MAP.get((aspect, resolution), (1920, 1080))
+    canvas_fit_mode = str(edl.get("canvasFitMode") or data.get("canvasFitMode") or "fit").lower()
+    edl_zoom = _clamp_zoom(edl.get("zoom") if edl.get("zoom") is not None else data.get("zoom", 1.0))
+    edl_pan_y = _clamp_pan_y(edl.get("panY") if edl.get("panY") is not None else data.get("panY", 50.0))
     v2_layout_mode = str(edl.get("v2LayoutMode") or data.get("v2LayoutMode") or "cutaway").lower()
     raw_pip_placement = edl.get("pipPlacement") or data.get("pipPlacement") or {}
     if not isinstance(raw_pip_placement, dict):
@@ -616,6 +741,17 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
 
     burn_captions = bool(edl.get("burnCaptions") or data.get("burnCaptions") or False)
     captions_input: list[dict[str, Any]] = list(edl.get("captions") or data.get("captions") or [])
+    caption_style = str(edl.get("captionStyle") or data.get("captionStyle") or "pill").lower()
+    raw_caption_pos_y = (
+        edl.get("captionPosY") if edl.get("captionPosY") is not None else data.get("captionPosY")
+    )
+    try:
+        caption_pos_y = max(
+            10.0,
+            min(90.0, float(raw_caption_pos_y if raw_caption_pos_y is not None else 84.0)),
+        )
+    except (TypeError, ValueError):
+        caption_pos_y = 84.0
 
     mute_v1_audio = bool(edl.get("muteV1Audio") or data.get("muteV1Audio") or False)
     v1_volume = _normalize_volume(edl.get("v1Volume", data.get("v1Volume", 1.0)), default=1.0)
@@ -657,13 +793,9 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     if resolved is not None:
                         v1_specs.append({"path": resolved, "seg": {"trimIn": 0.0}})
 
-            # Normalize and concatenate V1 segments (with optional xfade seam transitions)
+            # Normalize and concatenate V1 segments (with canvasFitMode, playbackRate, colorLook, fades, xfade)
             norm_v1_paths: list[Path] = []
             norm_v1_meta: list[dict[str, Any]] = []
-            vf_fill = (
-                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{height},setsar=1,fps=30,format=yuv420p"
-            )
 
             for idx, item in enumerate(v1_specs):
                 raw_p: Path = item["path"]
@@ -672,8 +804,62 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 if not info["has_video"]:
                     continue
                 trim_in, _trim_out, clip_dur = _compute_trim_bounds(seg, info["duration"])
+                rate = _clamp_playback_rate(seg.get("playbackRate", 1.0))
+                eff_dur = max(0.1, clip_dur / rate)
+                seg_fit_mode = str(seg.get("canvasFitMode") or canvas_fit_mode).lower()
+                seg_zoom = _clamp_zoom(seg.get("zoom") if seg.get("zoom") is not None else edl_zoom)
+                seg_pan_y = _clamp_pan_y(seg.get("panY") if seg.get("panY") is not None else edl_pan_y)
+                color_look = str(seg.get("colorLook") or "none").lower()
+
+                max_fade = max(0.0, eff_dur * 0.48 - 0.005)
+                try:
+                    fi = max(0.0, min(2.5, float(seg.get("fadeInSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fi = 0.0
+                try:
+                    fo = max(0.0, min(2.5, float(seg.get("fadeOutSec") or 0.0)))
+                except (TypeError, ValueError):
+                    fo = 0.0
+                fi = min(fi, max_fade)
+                fo = min(fo, max_fade)
+
+                pre_v1: list[str] = ["setpts=PTS-STARTPTS"]
+                if abs(rate - 1.0) > 0.001:
+                    pre_v1.append(f"setpts=PTS/{rate:.4f}")
+                pre_v1.append("fps=30")
+
+                post_v1: list[str] = []
+                if color_look in COLOR_LOOK_FILTERS:
+                    post_v1.append(COLOR_LOOK_FILTERS[color_look])
+                if fi > 0.02:
+                    post_v1.append(f"fade=t=in:st=0:d={fi:.3f}")
+                if fo > 0.02:
+                    fo_start = max(0.0, eff_dur - fo)
+                    post_v1.append(f"fade=t=out:st={fo_start:.3f}:d={fo:.3f}")
+                post_v1.append("format=yuv420p")
+
+                v1_fc = _build_canvas_video_fc(
+                    "[0:v]",
+                    "[vout]",
+                    width,
+                    height,
+                    seg_fit_mode,
+                    seg_zoom,
+                    seg_pan_y,
+                    pre_v1,
+                    post_v1,
+                    tag_prefix=f"v1_{idx}",
+                )
+
                 norm_p = tmp / f"norm_v1_{idx}.mp4"
                 if info["has_audio"]:
+                    af_parts: list[str] = []
+                    if abs(rate - 1.0) > 0.001:
+                        af_parts.append(f"atempo={rate:.4f}")
+                    af_parts.append(
+                        "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+                    )
+                    full_fc = f"{v1_fc};[0:a]{','.join(af_parts)}[aout]"
                     _run_ffmpeg(
                         [
                             "ffmpeg",
@@ -684,14 +870,12 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                             f"{clip_dur:.3f}",
                             "-i",
                             str(raw_p),
-                            "-vf",
-                            vf_fill,
-                            "-af",
-                            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+                            "-filter_complex",
+                            full_fc,
                             "-map",
-                            "0:v:0",
+                            "[vout]",
                             "-map",
-                            "0:a:0",
+                            "[aout]",
                             "-c:v",
                             "libx264",
                             "-preset",
@@ -719,13 +903,13 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                             "-f",
                             "lavfi",
                             "-t",
-                            f"{clip_dur:.3f}",
+                            f"{eff_dur:.3f}",
                             "-i",
                             "anullsrc=r=48000:cl=stereo",
-                            "-vf",
-                            vf_fill,
+                            "-filter_complex",
+                            v1_fc,
                             "-map",
-                            "0:v:0",
+                            "[vout]",
                             "-map",
                             "1:a:0",
                             "-shortest",
@@ -743,7 +927,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                         ]
                     )
                 norm_info = _probe_media_info(norm_p)
-                actual_dur = max(0.25, norm_info["duration"] or clip_dur)
+                actual_dur = max(0.25, norm_info["duration"] or eff_dur)
                 t_in = str(seg.get("transitionIn") or "none").lower()
                 try:
                     t_dur = max(0.0, min(1.5, float(seg.get("transitionDurationSec") or 0.0)))
@@ -880,7 +1064,8 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                             t0 = max(0.0, float(s.get("timelineStartSec") or 0.0))
                             ti = max(0.0, float(s.get("trimIn") or 0.0))
                             to = float(s.get("trimOut") or s.get("sourceDurationSec") or (ti + 4.0))
-                            est_dur = max(est_dur, t0 + max(0.5, to - ti))
+                            r = _clamp_playback_rate(s.get("playbackRate", 1.0))
+                            est_dur = max(est_dur, t0 + max(0.5, (to - ti) / r))
                         except (TypeError, ValueError):
                             pass
                 est_dur = min(est_dur, 300.0)
@@ -937,13 +1122,23 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 if t_start >= total_duration:
                     continue
                 mode = str(seg.get("layoutMode") or v2_layout_mode or "cutaway").lower()
+                rate = _clamp_playback_rate(seg.get("playbackRate", 1.0))
+                eff_dur = clip_dur / rate
+                out_dur = min(eff_dur, max(0.1, total_duration - t_start))
+                src_read_dur = min(clip_dur, out_dur * rate)
                 valid_v2.append(
                     {
                         "path": resolved,
                         "trim_in": trim_in,
-                        "clip_dur": min(clip_dur, max(0.1, total_duration - t_start)),
+                        "src_read_dur": src_read_dur,
+                        "out_dur": out_dur,
                         "t_start": t_start,
                         "mode": mode,
+                        "rate": rate,
+                        "color_look": str(seg.get("colorLook") or "none").lower(),
+                        "fit_mode": str(seg.get("canvasFitMode") or canvas_fit_mode).lower(),
+                        "zoom": _clamp_zoom(seg.get("zoom") if seg.get("zoom") is not None else edl_zoom),
+                        "pan_y": _clamp_pan_y(seg.get("panY") if seg.get("panY") is not None else edl_pan_y),
                     }
                 )
 
@@ -966,30 +1161,50 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 for j, v2_item in enumerate(valid_v2):
                     in_idx = j + 1
                     t_start = v2_item["t_start"]
-                    c_dur = v2_item["clip_dur"]
-                    t_end = t_start + c_dur
+                    out_dur = v2_item["out_dur"]
+                    t_end = t_start + out_dur
+                    rate = v2_item["rate"]
+                    color_look = v2_item["color_look"]
                     v2_cmd += [
                         "-ss",
                         f"{v2_item['trim_in']:.3f}",
                         "-t",
-                        f"{c_dur:.3f}",
+                        f"{v2_item['src_read_dur']:.3f}",
                         "-i",
                         str(v2_item["path"]),
                     ]
+                    pre_v2: list[str] = ["setpts=PTS-STARTPTS"]
+                    if abs(rate - 1.0) > 0.001:
+                        pre_v2.append(f"setpts=PTS/{rate:.4f}")
+                    pre_v2.append("fps=30")
+
+                    post_v2: list[str] = []
+                    if color_look in COLOR_LOOK_FILTERS:
+                        post_v2.append(COLOR_LOOK_FILTERS[color_look])
+                    post_v2.append("format=yuv420p")
+                    post_v2.append(f"setpts=PTS+{t_start:.3f}/TB")
+
                     if v2_item["mode"] == "pip":
-                        filter_parts.append(
-                            f"[{in_idx}:v]fps=30,scale={pip_w}:-2,setsar=1,format=yuv420p,"
-                            f"setpts=PTS-STARTPTS+{t_start:.3f}/TB[v2s_{j}]"
-                        )
+                        pip_chain = ",".join(pre_v2 + [f"scale={pip_w}:-2,setsar=1"] + post_v2)
+                        filter_parts.append(f"[{in_idx}:v]{pip_chain}[v2s_{j}]")
                         filter_parts.append(
                             f"{prev_v}[v2s_{j}]overlay={pip_overlay_coords}:eof_action=pass:"
                             f"enable='between(t,{t_start:.3f},{t_end:.3f})'[vo_{j}]"
                         )
                     else:
                         filter_parts.append(
-                            f"[{in_idx}:v]fps=30,scale={width}:{height}:force_original_aspect_ratio=increase,"
-                            f"crop={width}:{height},setsar=1,format=yuv420p,"
-                            f"setpts=PTS-STARTPTS+{t_start:.3f}/TB[v2s_{j}]"
+                            _build_canvas_video_fc(
+                                f"[{in_idx}:v]",
+                                f"[v2s_{j}]",
+                                width,
+                                height,
+                                v2_item["fit_mode"],
+                                v2_item["zoom"],
+                                v2_item["pan_y"],
+                                pre_v2,
+                                post_v2,
+                                tag_prefix=f"v2_{j}",
+                            )
                         )
                         filter_parts.append(
                             f"{prev_v}[v2s_{j}]overlay=0:0:eof_action=pass:"
@@ -1055,8 +1270,11 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                     t_start = 0.0
                 if t_start >= total_duration:
                     continue
-                eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
-                eff_dur = max(0.1, eff_end - trim_in)
+                rate = _clamp_playback_rate(seg.get("playbackRate", 1.0))
+                max_tl_dur = max(0.1, total_duration - t_start)
+                eff_dur = min(clip_dur / rate, max_tl_dur)
+                eff_end = min(trim_out, trim_in + eff_dur * rate)
+                eff_dur = max(0.1, (eff_end - trim_in) / rate)
                 try:
                     fade_in_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeInSec") or 0.0)))
                 except (TypeError, ValueError):
@@ -1074,6 +1292,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                         "eff_dur": eff_dur,
                         "delay_ms": int(round(t_start * 1000)),
                         "volume": vol,
+                        "rate": rate,
                         "fade_in": fade_in_sec,
                         "fade_out": fade_out_sec,
                     }
@@ -1098,15 +1317,18 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 ainfo = _probe_media_info(resolved)
                 if not ainfo["has_audio"]:
                     continue
-                trim_in, trim_out, _clip_dur = _compute_trim_bounds(seg, ainfo["duration"])
+                trim_in, trim_out, clip_dur = _compute_trim_bounds(seg, ainfo["duration"])
                 try:
                     t_start = max(0.0, float(seg.get("timelineStartSec") or 0.0))
                 except (TypeError, ValueError):
                     t_start = 0.0
                 if t_start >= total_duration:
                     continue
-                eff_end = min(trim_out, trim_in + max(0.1, total_duration - t_start))
-                eff_dur = max(0.1, eff_end - trim_in)
+                rate = _clamp_playback_rate(seg.get("playbackRate", 1.0))
+                max_tl_dur = max(0.1, total_duration - t_start)
+                eff_dur = min(clip_dur / rate, max_tl_dur)
+                eff_end = min(trim_out, trim_in + eff_dur * rate)
+                eff_dur = max(0.1, (eff_end - trim_in) / rate)
                 try:
                     fade_in_sec = max(0.0, min(eff_dur * 0.48, float(seg.get("fadeInSec") or 0.0)))
                 except (TypeError, ValueError):
@@ -1123,6 +1345,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                         "eff_dur": eff_dur,
                         "delay_ms": int(round(t_start * 1000)),
                         "volume": vol,
+                        "rate": rate,
                         "duck": auto_duck_a2 and (seg.get("duckUnderA1", True) is not False),
                         "fade_in": fade_in_sec,
                         "fade_out": fade_out_sec,
@@ -1164,6 +1387,11 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
 
             for m, a1_item in enumerate(resolved_a1):
                 audio_cmd += ["-i", str(a1_item["path"])]
+                tempo_clause = (
+                    f",atempo={a1_item['rate']:.4f}"
+                    if abs(a1_item["rate"] - 1.0) > 0.001
+                    else ""
+                )
                 fade_clauses = ""
                 if a1_item["fade_in"] > 0.02:
                     fade_clauses += f",afade=t=in:st=0:d={a1_item['fade_in']:.3f}"
@@ -1177,7 +1405,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 )
                 audio_filters.append(
                     f"[{next_in}:a]atrim=start={a1_item['trim_in']:.3f}:end={a1_item['trim_out']:.3f},"
-                    f"asetpts=PTS-STARTPTS,aresample=48000,"
+                    f"asetpts=PTS-STARTPTS{tempo_clause},aresample=48000,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                     f"volume={a1_item['volume']:.3f}{fade_clauses}{delay_clause}[a1_{m}]"
                 )
@@ -1189,6 +1417,11 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
             )
             for n, a2_item in enumerate(resolved_a2):
                 audio_cmd += ["-i", str(a2_item["path"])]
+                tempo_clause = (
+                    f",atempo={a2_item['rate']:.4f}"
+                    if abs(a2_item["rate"] - 1.0) > 0.001
+                    else ""
+                )
                 fade_clauses = ""
                 if a2_item["fade_in"] > 0.02:
                     fade_clauses += f",afade=t=in:st=0:d={a2_item['fade_in']:.3f}"
@@ -1207,7 +1440,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                 )
                 audio_filters.append(
                     f"[{next_in}:a]atrim=start={a2_item['trim_in']:.3f}:end={a2_item['trim_out']:.3f},"
-                    f"asetpts=PTS-STARTPTS,aresample=48000,"
+                    f"asetpts=PTS-STARTPTS{tempo_clause},aresample=48000,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                     f"volume={a2_item['volume']:.3f}{fade_clauses}{delay_clause}{duck_clause}[a2_{n}]"
                 )
@@ -1259,7 +1492,15 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
                         final_captions = _transcribe_wav_to_captions(whisper_wav)
 
                 ass_path = tmp / "captions.ass"
-                if _write_ass_subtitles(final_captions, ass_path, width, height, aspect):
+                if _write_ass_subtitles(
+                    final_captions,
+                    ass_path,
+                    width,
+                    height,
+                    aspect,
+                    caption_style=caption_style,
+                    caption_pos_y=caption_pos_y,
+                ):
                     ass_filename = "captions.ass"
 
             # 5. Final Master H.264 + AAC MP4 Encode

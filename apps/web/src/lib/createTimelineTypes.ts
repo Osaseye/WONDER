@@ -8,6 +8,12 @@ export type SeamTransitionType = 'none' | 'dissolve' | 'fade_black' | 'fade_whit
 
 export type PipCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
+export type CanvasFitMode = 'fit' | 'fill' | 'blur';
+
+export type ColorLookPreset = 'none' | 'warm' | 'mono' | 'vivid' | 'cinematic';
+
+export type CaptionStylePreset = 'pill' | 'outline' | 'minimal';
+
 export interface PipPlacement {
   corner: PipCorner;
   scalePct: number;
@@ -36,6 +42,13 @@ export interface VideoSegmentSpec {
   layoutMode?: V2LayoutMode;
   transitionIn?: SeamTransitionType;
   transitionDurationSec?: number;
+  playbackRate?: number;
+  panY?: number;
+  zoom?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  colorLook?: ColorLookPreset;
+  linkedAudioSegId?: string | null;
   thumbnails: string[];
 }
 
@@ -55,6 +68,7 @@ export interface AudioSegmentSpec {
   duckUnderA1?: boolean;
   fadeInSec?: number;
   fadeOutSec?: number;
+  playbackRate?: number;
   waveformPeaks: number[];
 }
 
@@ -69,4 +83,7 @@ export interface ExportTimelineEdl {
   a2Segments: Array<Omit<AudioSegmentSpec, 'waveformPeaks'>>;
   burnCaptions: boolean;
   captions: CaptionCue[];
+  canvasFitMode?: CanvasFitMode;
+  captionStyle?: CaptionStylePreset;
+  captionPosY?: number;
 }

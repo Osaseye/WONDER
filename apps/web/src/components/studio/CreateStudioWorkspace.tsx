@@ -7,6 +7,7 @@ import {
   Scissors,
   Trash,
   ArrowCounterClockwise,
+  ArrowClockwise,
   Plus,
   DownloadSimple,
   Waveform,
@@ -29,6 +30,7 @@ import {
   PictureInPicture,
   Eye,
   CornersOut,
+  Camera,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
@@ -43,6 +45,7 @@ import {
 } from '@/services/api';
 import { TOKEN_COSTS, getExportTokenCost } from '@/data/billingConfig';
 import {
+  clampPlaybackRate,
   computeMagneticTrackLayout,
   extractAudioWaveformAndDuration,
   extractVideoMetadataAndThumbnails,
@@ -54,7 +57,10 @@ import type {
   ActiveTrack,
   AspectMode,
   AudioSegmentSpec,
+  CanvasFitMode,
   CaptionCue,
+  CaptionStylePreset,
+  ColorLookPreset,
   ExportTimelineEdl,
   PipCorner,
   PipPlacement,
@@ -74,6 +80,36 @@ const CLIP_COLORS = [
   '#D97706', // Prism Amber
   '#0D9488', // Deep Teal
 ] as const;
+
+const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
+
+const COLOR_LOOK_OPTIONS: ReadonlyArray<{ id: ColorLookPreset; label: string }> = [
+  { id: 'none', label: 'Clean' },
+  { id: 'warm', label: 'Warm' },
+  { id: 'mono', label: 'Mono' },
+  { id: 'vivid', label: 'Vivid' },
+  { id: 'cinematic', label: 'Cinematic' },
+];
+
+const COLOR_LOOK_FILTERS: Record<ColorLookPreset, string> = {
+  none: 'none',
+  warm: 'sepia(0.24) saturate(1.18) brightness(1.03)',
+  mono: 'grayscale(1) contrast(1.12)',
+  vivid: 'saturate(1.42) contrast(1.08)',
+  cinematic: 'contrast(1.14) saturate(0.86) sepia(0.1)',
+};
+
+const CAPTION_STYLE_OPTIONS: ReadonlyArray<{ id: CaptionStylePreset; label: string }> = [
+  { id: 'pill', label: 'Editorial Pill' },
+  { id: 'outline', label: 'Bold Outline' },
+  { id: 'minimal', label: 'Minimal' },
+];
+
+const CAPTION_POS_OPTIONS: ReadonlyArray<{ y: number; label: string }> = [
+  { y: 14, label: 'Top' },
+  { y: 50, label: 'Middle' },
+  { y: 84, label: 'Bottom' },
+];
 
 interface VideoFrame {
   id: string;
@@ -204,11 +240,29 @@ function formatMonoTimestamp(sec: number): string {
 }
 
 function getTrackEndSec<
-  T extends { trimIn: number; trimOut: number; timelineStartSec: number },
+  T extends { trimIn: number; trimOut: number; timelineStartSec: number; playbackRate?: number },
 >(segments: T[]): number {
   if (segments.length === 0) return 0;
   const last = segments[segments.length - 1];
-  return last.timelineStartSec + Math.max(0.5, last.trimOut - last.trimIn);
+  const rate = clampPlaybackRate(last.playbackRate);
+  return last.timelineStartSec + Math.max(0.5, (last.trimOut - last.trimIn) / rate);
+}
+
+function computeVideoFadeOpacity(seg: VideoSegmentSpec, timeSec: number): number {
+  const rate = clampPlaybackRate(seg.playbackRate);
+  const dur = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
+  const elapsed = Math.max(0, timeSec - seg.timelineStartSec);
+  const remaining = Math.max(0, dur - elapsed);
+  let opacity = 1;
+  const fi = seg.fadeInSec ?? 0;
+  const fo = seg.fadeOutSec ?? 0;
+  if (fi > 0.01 && elapsed < fi) {
+    opacity = Math.min(opacity, Math.max(0, elapsed / fi));
+  }
+  if (fo > 0.01 && remaining < fo) {
+    opacity = Math.min(opacity, Math.max(0, remaining / fo));
+  }
+  return opacity;
 }
 
 function buildInitialThumbnails(
@@ -240,16 +294,17 @@ function buildInitialPeaks(voice: StudioRender | undefined, count = 64, seedOffs
 function deriveVideoTiles(segments: VideoSegmentSpec[]): VideoFrame[] {
   const tiles: VideoFrame[] = [];
   segments.forEach((seg, segIdx) => {
-    const clipDur = Math.max(0.5, seg.trimOut - seg.trimIn);
+    const rate = clampPlaybackRate(seg.playbackRate);
+    const clipDur = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
     const tileCount = Math.max(1, Math.round(clipDur));
     const thumbs = seg.thumbnails.length > 0 ? seg.thumbnails : [stageVideoImg];
-    const sourceDur = Math.max(0.5, seg.sourceDurationSec || clipDur);
+    const sourceDur = Math.max(0.5, seg.sourceDurationSec || seg.trimOut - seg.trimIn || clipDur);
 
     for (let k = 0; k < tileCount; k += 1) {
       const sliceDur = clipDur / tileCount;
       const startSec = seg.timelineStartSec + k * sliceDur;
       const endSec = startSec + sliceDur;
-      const midSourceSec = seg.trimIn + (k + 0.5) * sliceDur;
+      const midSourceSec = seg.trimIn + (k + 0.5) * sliceDur * rate;
       const ratio = Math.min(0.999, Math.max(0, midSourceSec / sourceDur));
       const thumbIdx = Math.min(thumbs.length - 1, Math.floor(ratio * thumbs.length));
 
@@ -272,10 +327,11 @@ function deriveVideoTiles(segments: VideoSegmentSpec[]): VideoFrame[] {
 function deriveAudioTiles(segments: AudioSegmentSpec[]): AudioSlice[] {
   const tiles: AudioSlice[] = [];
   segments.forEach((seg) => {
-    const clipDur = Math.max(0.5, seg.trimOut - seg.trimIn);
+    const rate = clampPlaybackRate(seg.playbackRate);
+    const clipDur = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
     const tileCount = Math.max(1, Math.round(clipDur));
     const peaks = seg.waveformPeaks.length > 0 ? seg.waveformPeaks : [36, 62, 48, 80, 54, 72, 40, 64];
-    const sourceDur = Math.max(0.5, seg.sourceDurationSec || clipDur);
+    const sourceDur = Math.max(0.5, seg.sourceDurationSec || seg.trimOut - seg.trimIn || clipDur);
 
     for (let k = 0; k < tileCount; k += 1) {
       const sliceDur = clipDur / tileCount;
@@ -283,7 +339,7 @@ function deriveAudioTiles(segments: AudioSegmentSpec[]): AudioSlice[] {
       const endSec = startSec + sliceDur;
 
       const bars = Array.from({ length: 8 }, (_, b) => {
-        const subSec = seg.trimIn + (k + (b + 0.5) / 8) * sliceDur;
+        const subSec = seg.trimIn + (k + (b + 0.5) / 8) * sliceDur * rate;
         const ratio = Math.min(0.999, Math.max(0, subSec / sourceDur));
         const peakIdx = Math.min(peaks.length - 1, Math.floor(ratio * peaks.length));
         return Math.max(18, Math.min(96, peaks[peakIdx] ?? 42));
@@ -360,6 +416,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [a1Segments, setA1Segments] = useState<AudioSegmentSpec[]>([]);
   const [a2Segments, setA2Segments] = useState<AudioSegmentSpec[]>([]);
   const [history, setHistory] = useState<EditorSnapshot[]>([]);
+  const [future, setFuture] = useState<EditorSnapshot[]>([]);
 
   // Real-time playhead clock (in seconds) & transport
   const [playheadSec, setPlayheadSec] = useState<number>(0);
@@ -387,6 +444,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [captionsVisible, setCaptionsVisible] = useState<boolean>(true);
   const [captioning, setCaptioning] = useState<boolean>(false);
   const [captionsSheetOpen, setCaptionsSheetOpen] = useState<boolean>(false);
+  const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>('pill');
+  const [captionPosY, setCaptionPosY] = useState<number>(84);
 
   // P0–P2 Spatial UX state: PiP 4-corner placement, 9:16 safe-zone ghost, and V1 seam transitions
   const [pipPlacement, setPipPlacement] = useState<PipPlacement>({
@@ -394,8 +453,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     scalePct: 32,
   });
   const [pipDragging, setPipDragging] = useState<boolean>(false);
+  const [reframeDragging, setReframeDragging] = useState<boolean>(false);
+  const reframeStartRef = useRef<{
+    startY: number;
+    startPanY: number;
+    segId: string;
+    historyPushed: boolean;
+  } | null>(null);
   const [showSafeZones, setShowSafeZones] = useState<boolean>(false);
-  const [canvasFitMode, setCanvasFitMode] = useState<'fit' | 'fill'>('fit');
+  const [canvasFitMode, setCanvasFitMode] = useState<CanvasFitMode>('fit');
   const [transitionTargetSegId, setTransitionTargetSegId] = useState<string | null>(null);
   const monitorContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -560,7 +626,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const localObjectUrlsRef = useRef<string[]>([]);
 
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const blurVideoElRef = useRef<HTMLVideoElement | null>(null);
   const v2VideoElRef = useRef<HTMLVideoElement | null>(null);
+  const v2BlurVideoElRef = useRef<HTMLVideoElement | null>(null);
   const audioMixerRef = useRef<StudioRealtimeAudioMixer | null>(null);
   const uploadVideoRef = useRef<HTMLInputElement | null>(null);
   const uploadAudioRef = useRef<HTMLInputElement | null>(null);
@@ -735,6 +803,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         v2LayoutMode,
       },
     ]);
+    setFuture([]);
   }, [
     v1Segments,
     v2Segments,
@@ -746,65 +815,69 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   ]);
 
   const handleUndo = useCallback(() => {
-    setHistory((prev) => {
-      const last = prev[prev.length - 1];
-      if (!last) return prev;
-      setV1Segments(last.v1Segments);
-      setV2Segments(last.v2Segments);
-      setA1Segments(last.a1Segments);
-      setA2Segments(last.a2Segments);
-      setCaptions(last.captions);
-      setBurnCaptions(last.burnCaptions);
-      setV2LayoutMode(last.v2LayoutMode);
-      toast('Undid last edit');
-      return prev.slice(0, -1);
-    });
-  }, []);
-
-  // Keyboard shortcuts: Spacebar = Play/Pause, Ctrl+Z / Cmd+Z = Undo
-  useEffect(() => {
-    if (isEmpty || exportedStageOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleUndo();
-        return;
-      }
-
-      if (e.code === 'Space' && !mediaOpen && !mixOpen && !trimOpen && !captionsSheetOpen) {
-        e.preventDefault();
-        setPlaying((wasPlaying) => {
-          if (!wasPlaying && clampedTimeSec >= Math.max(0.2, totalDurationSec - 0.08)) {
-            setPlayheadSec(0);
-          }
-          return !wasPlaying;
-        });
-      }
+    const last = history[history.length - 1];
+    if (!last) return;
+    const currentSnapshot: EditorSnapshot = {
+      v1Segments,
+      v2Segments,
+      a1Segments,
+      a2Segments,
+      captions,
+      burnCaptions,
+      v2LayoutMode,
     };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    setFuture((prev) => [...prev.slice(-14), currentSnapshot]);
+    setHistory((prev) => prev.slice(0, -1));
+    setV1Segments(last.v1Segments);
+    setV2Segments(last.v2Segments);
+    setA1Segments(last.a1Segments);
+    setA2Segments(last.a2Segments);
+    setCaptions(last.captions);
+    setBurnCaptions(last.burnCaptions);
+    setV2LayoutMode(last.v2LayoutMode);
+    toast('Undid last edit');
   }, [
-    isEmpty,
-    exportedStageOpen,
-    mediaOpen,
-    mixOpen,
-    trimOpen,
-    captionsSheetOpen,
-    clampedTimeSec,
-    totalDurationSec,
-    handleUndo,
+    history,
+    v1Segments,
+    v2Segments,
+    a1Segments,
+    a2Segments,
+    captions,
+    burnCaptions,
+    v2LayoutMode,
+  ]);
+
+  const handleRedo = useCallback(() => {
+    const next = future[future.length - 1];
+    if (!next) return;
+    const currentSnapshot: EditorSnapshot = {
+      v1Segments,
+      v2Segments,
+      a1Segments,
+      a2Segments,
+      captions,
+      burnCaptions,
+      v2LayoutMode,
+    };
+    setHistory((prev) => [...prev.slice(-14), currentSnapshot]);
+    setFuture((prev) => prev.slice(0, -1));
+    setV1Segments(next.v1Segments);
+    setV2Segments(next.v2Segments);
+    setA1Segments(next.a1Segments);
+    setA2Segments(next.a2Segments);
+    setCaptions(next.captions);
+    setBurnCaptions(next.burnCaptions);
+    setV2LayoutMode(next.v2LayoutMode);
+    toast('Redid edit');
+  }, [
+    future,
+    v1Segments,
+    v2Segments,
+    a1Segments,
+    a2Segments,
+    captions,
+    burnCaptions,
+    v2LayoutMode,
   ]);
 
   // 1.0x Real-Time Playhead Clock
@@ -831,48 +904,60 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, totalDurationSec]);
 
-  // Synchronize V1 <video>, V2 <video>, and StudioRealtimeAudioMixer (A1 + A2 + Auto-Ducking)
+  // Synchronize V1 <video>, V2 <video>, Blur Backdrops, and StudioRealtimeAudioMixer (A1 + A2 + Auto-Ducking)
   useEffect(() => {
-    const vid1 = videoElRef.current;
-    if (vid1 && activeV1Match?.segment.sourceUrl) {
-      const targetSec = Math.max(0, activeV1Match.sourceTimeSec);
-      const tolerance = playing ? 0.28 : 0.04;
-      if (Math.abs(vid1.currentTime - targetSec) > tolerance) {
-        try {
-          vid1.currentTime = targetSec;
-        } catch {
-          // ignore while metadata buffers
+    const syncVideoEl = (
+      vid: HTMLVideoElement | null,
+      match: { segment: VideoSegmentSpec; sourceTimeSec: number } | null,
+      shouldPlay: boolean,
+      forceMuted: boolean
+    ) => {
+      if (vid && match?.segment.sourceUrl) {
+        if (forceMuted) vid.muted = true;
+        const rate = clampPlaybackRate(match.segment.playbackRate);
+        if (Math.abs(vid.playbackRate - rate) > 0.01) {
+          try {
+            vid.playbackRate = rate;
+          } catch {
+            // ignore unsupported playbackRate while loading
+          }
         }
+        const targetSec = Math.max(0, match.sourceTimeSec);
+        const tolerance = shouldPlay ? 0.28 : 0.04;
+        if (Math.abs(vid.currentTime - targetSec) > tolerance) {
+          try {
+            vid.currentTime = targetSec;
+          } catch {
+            // ignore while metadata buffers
+          }
+        }
+        if (shouldPlay) {
+          if (vid.paused) vid.play().catch(() => {});
+        } else if (!vid.paused) {
+          vid.pause();
+        }
+      } else if (vid && !vid.paused) {
+        vid.pause();
       }
-      if (playing && clampedTimeSec < v1EndSec) {
-        if (vid1.paused) vid1.play().catch(() => {});
-      } else if (!vid1.paused) {
-        vid1.pause();
-      }
-    } else if (vid1 && !vid1.paused) {
-      vid1.pause();
-    }
+    };
+
+    const vid1 = videoElRef.current;
+    syncVideoEl(vid1, activeV1Match, playing && clampedTimeSec < v1EndSec, false);
+    syncVideoEl(
+      blurVideoElRef.current,
+      canvasFitMode === 'blur' ? activeV1Match : null,
+      playing && clampedTimeSec < v1EndSec,
+      true
+    );
 
     const vid2 = v2VideoElRef.current;
-    if (vid2 && activeV2Match?.segment.sourceUrl) {
-      vid2.muted = true;
-      const targetSec2 = Math.max(0, activeV2Match.sourceTimeSec);
-      const tolerance2 = playing ? 0.28 : 0.04;
-      if (Math.abs(vid2.currentTime - targetSec2) > tolerance2) {
-        try {
-          vid2.currentTime = targetSec2;
-        } catch {
-          // ignore while metadata buffers
-        }
-      }
-      if (playing) {
-        if (vid2.paused) vid2.play().catch(() => {});
-      } else if (!vid2.paused) {
-        vid2.pause();
-      }
-    } else if (vid2 && !vid2.paused) {
-      vid2.pause();
-    }
+    syncVideoEl(vid2, activeV2Match, playing, true);
+    syncVideoEl(
+      v2BlurVideoElRef.current,
+      canvasFitMode === 'blur' ? activeV2Match : null,
+      playing,
+      true
+    );
 
     audioMixerRef.current?.sync({
       playing,
@@ -890,6 +975,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     playing,
     clampedTimeSec,
     v1EndSec,
+    canvasFitMode,
     activeV1Match,
     activeV2Match,
     a1Segments,
@@ -1022,17 +1108,54 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         return;
       }
       const seg = match.segment;
+      const rate = clampPlaybackRate(seg.playbackRate);
       const offsetInClip = splitTimeSec - seg.timelineStartSec;
-      const clipDur = seg.trimOut - seg.trimIn;
+      const clipDur = (seg.trimOut - seg.trimIn) / rate;
       if (offsetInClip < 0.45 || clipDur - offsetInClip < 0.45) {
         toast('Slide to a middle frame to split');
         return;
       }
 
       pushHistory();
-      const splitSourceSec = Number((seg.trimIn + offsetInClip).toFixed(2));
+      const splitSourceSec = Number((seg.trimIn + offsetInClip * rate).toFixed(2));
       const newSegId = `${track}-seg-${idCounterRef.current++}`;
       const newColor = CLIP_COLORS[videoColorIdxRef.current++ % CLIP_COLORS.length];
+
+      let linkedRightAudioId: string | null = seg.linkedAudioSegId ?? null;
+      let didSplitLinkedAudio = false;
+
+      if (track === 'video' && seg.linkedAudioSegId) {
+        const linkedAudio = a1Segments.find((a) => a.segmentId === seg.linkedAudioSegId);
+        if (linkedAudio) {
+          const aRate = clampPlaybackRate(linkedAudio.playbackRate);
+          const aOffset = splitTimeSec - linkedAudio.timelineStartSec;
+          const aDur = (linkedAudio.trimOut - linkedAudio.trimIn) / aRate;
+          if (aOffset >= 0.45 && aDur - aOffset >= 0.45) {
+            const aSplitSource = Number((linkedAudio.trimIn + aOffset * aRate).toFixed(2));
+            const newAudioId = `audio-seg-${idCounterRef.current++}`;
+            const newAudioColor = CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length];
+            const leftAudio: AudioSegmentSpec = {
+              ...linkedAudio,
+              trimOut: aSplitSource,
+            };
+            const rightAudio: AudioSegmentSpec = {
+              ...linkedAudio,
+              segmentId: newAudioId,
+              color: newAudioColor,
+              trimIn: aSplitSource,
+            };
+            linkedRightAudioId = newAudioId;
+            didSplitLinkedAudio = true;
+            setA1Segments((prev) =>
+              computeMagneticTrackLayout(
+                prev.flatMap((a) =>
+                  a.segmentId === linkedAudio.segmentId ? [leftAudio, rightAudio] : [a]
+                )
+              )
+            );
+          }
+        }
+      }
 
       const leftSeg: VideoSegmentSpec = {
         ...seg,
@@ -1043,6 +1166,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         segmentId: newSegId,
         color: newColor,
         trimIn: splitSourceSec,
+        linkedAudioSegId: didSplitLinkedAudio ? linkedRightAudioId : seg.linkedAudioSegId,
       };
 
       setter((prev) =>
@@ -1050,7 +1174,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           prev.flatMap((s) => (s.segmentId === seg.segmentId ? [leftSeg, rightSeg] : [s]))
         )
       );
-      toast.success(`Split at ${formatMonoTimestamp(splitTimeSec)}`);
+      toast.success(
+        didSplitLinkedAudio
+          ? `Split V1 + linked A1 at ${formatMonoTimestamp(splitTimeSec)}`
+          : `Split at ${formatMonoTimestamp(splitTimeSec)}`
+      );
       return;
     }
 
@@ -1062,15 +1190,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       return;
     }
     const seg = match.segment;
+    const aRate = clampPlaybackRate(seg.playbackRate);
     const offsetInClip = splitTimeSec - seg.timelineStartSec;
-    const clipDur = seg.trimOut - seg.trimIn;
+    const clipDur = (seg.trimOut - seg.trimIn) / aRate;
     if (offsetInClip < 0.45 || clipDur - offsetInClip < 0.45) {
       toast('Slide to a middle slice to split');
       return;
     }
 
     pushHistory();
-    const splitSourceSec = Number((seg.trimIn + offsetInClip).toFixed(2));
+    const splitSourceSec = Number((seg.trimIn + offsetInClip * aRate).toFixed(2));
     const newSegId = `${track}-seg-${idCounterRef.current++}`;
     const newColor = CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length];
 
@@ -1323,6 +1452,331 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     toast(nextMuted ? 'Muted audio clip' : 'Unmuted audio clip');
   };
 
+  const handleExtractAudioToA1 = async (
+    track: 'video' | 'video2',
+    segmentId: string
+  ) => {
+    setContextMenu(null);
+    const list = track === 'video' ? v1Segments : v2Segments;
+    const seg = list.find((s) => s.segmentId === segmentId);
+    if (!seg?.sourceUrl) {
+      toast('This clip has no embedded video audio');
+      return;
+    }
+
+    toast('Probing embedded video audio…');
+    const { hasAudio, durationSec, peaks } = await probeVideoEmbeddedAudio(seg.sourceUrl, 64);
+    if (!hasAudio || peaks.length === 0) {
+      toast('No embedded audio track detected in this clip');
+      return;
+    }
+
+    pushHistory();
+    const extractedAudioSegId = `aseg-${idCounterRef.current++}`;
+    const safeDur = Math.max(0.5, durationSec);
+    const clampedTrimIn = Math.max(0, Math.min(safeDur - 0.5, seg.trimIn));
+    const clampedTrimOut = Math.max(clampedTrimIn + 0.5, Math.min(safeDur, seg.trimOut));
+
+    const extractedSeg: AudioSegmentSpec = {
+      segmentId: extractedAudioSegId,
+      title: `${seg.title} · Audio`,
+      color: CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length],
+      sourceUrl: seg.sourceUrl,
+      r2Key: seg.r2Key ?? null,
+      assetId: seg.assetId ?? null,
+      sourceDurationSec: safeDur,
+      trimIn: clampedTrimIn,
+      trimOut: clampedTrimOut,
+      timelineStartSec: 0,
+      volume: 1,
+      muted: false,
+      duckUnderA1: false,
+      playbackRate: clampPlaybackRate(seg.playbackRate),
+      waveformPeaks: peaks,
+    };
+
+    setA1Segments((prev) => computeMagneticTrackLayout([...prev, extractedSeg]));
+    if (track === 'video') {
+      setV1Muted(true);
+      setV1Segments((prev) =>
+        prev.map((s) =>
+          s.segmentId === segmentId
+            ? { ...s, linkedAudioSegId: extractedAudioSegId }
+            : s
+        )
+      );
+    }
+    setActiveTrack('audio');
+    toast.success('Extracted audio to A1', {
+      description:
+        track === 'video'
+          ? 'V1 muted & linked — splitting V1 will split A1 together.'
+          : 'Added extracted V2 audio onto A1.',
+    });
+  };
+
+  const handleFreezeFrame = (tileIdx: number) => {
+    setContextMenu(null);
+    const tile = frames[tileIdx];
+    const targetTime = tile ? (tile.startSec + tile.endSec) * 0.5 : clampedTimeSec;
+    const match = findActiveSegmentAtTime(v1Segments, targetTime);
+    if (!match) {
+      toast('Select a V1 clip to freeze');
+      return;
+    }
+    const seg = match.segment;
+
+    // Capture current frame from live <video> element if available, otherwise fall back to tile thumbnail
+    let freezeImg = tile?.imageUrl ?? seg.thumbnails[0] ?? stageVideoImg;
+    const vid = videoElRef.current;
+    if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+      try {
+        const canvas = document.createElement('canvas');
+        const maxW = 960;
+        const scale = Math.min(1, maxW / vid.videoWidth);
+        canvas.width = Math.max(160, Math.round(vid.videoWidth * scale));
+        canvas.height = Math.max(90, Math.round(vid.videoHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          if (dataUrl && dataUrl.startsWith('data:image/')) {
+            freezeImg = dataUrl;
+          }
+        }
+      } catch {
+        // CORS-tainted canvas fallback cleanly uses extracted thumbnail
+      }
+    }
+
+    pushHistory();
+    const rate = clampPlaybackRate(seg.playbackRate);
+    const offsetInClip = targetTime - seg.timelineStartSec;
+    const clipDur = (seg.trimOut - seg.trimIn) / rate;
+    const freezeSegId = `vfreeze-${idCounterRef.current++}`;
+    const freezeSeg: VideoSegmentSpec = {
+      segmentId: freezeSegId,
+      title: `${seg.title} · Freeze`,
+      color: CLIP_COLORS[videoColorIdxRef.current++ % CLIP_COLORS.length],
+      sourceUrl: null,
+      r2Key: null,
+      assetId: null,
+      sourceDurationSec: 2,
+      trimIn: 0,
+      trimOut: 2,
+      timelineStartSec: 0,
+      panY: seg.panY ?? 50,
+      zoom: seg.zoom ?? 1,
+      colorLook: seg.colorLook ?? 'none',
+      thumbnails: [freezeImg, freezeImg],
+    };
+
+    if (offsetInClip >= 0.45 && clipDur - offsetInClip >= 0.45) {
+      const splitSourceSec = Number((seg.trimIn + offsetInClip * rate).toFixed(2));
+      const rightSegId = `video-seg-${idCounterRef.current++}`;
+      const leftSeg: VideoSegmentSpec = {
+        ...seg,
+        trimOut: splitSourceSec,
+      };
+      const rightSeg: VideoSegmentSpec = {
+        ...seg,
+        segmentId: rightSegId,
+        color: CLIP_COLORS[videoColorIdxRef.current++ % CLIP_COLORS.length],
+        trimIn: splitSourceSec,
+      };
+      setV1Segments((prev) =>
+        computeMagneticTrackLayout(
+          prev.flatMap((s) =>
+            s.segmentId === seg.segmentId ? [leftSeg, freezeSeg, rightSeg] : [s]
+          )
+        )
+      );
+    } else {
+      setV1Segments((prev) =>
+        computeMagneticTrackLayout(
+          prev.flatMap((s) => (s.segmentId === seg.segmentId ? [s, freezeSeg] : [s]))
+        )
+      );
+    }
+
+    toast.success('Inserted 2s Freeze Frame');
+  };
+
+  const updateSegmentSpeed = (track: ActiveTrack, segmentId: string, rate: number) => {
+    const safeRate = clampPlaybackRate(rate);
+    pushHistory();
+    const applySpeed = <
+      T extends {
+        segmentId: string;
+        trimIn: number;
+        trimOut: number;
+        timelineStartSec: number;
+        playbackRate?: number;
+      },
+    >(
+      list: T[]
+    ): T[] =>
+      computeMagneticTrackLayout(
+        list.map((s) => (s.segmentId === segmentId ? { ...s, playbackRate: safeRate } : s))
+      );
+
+    if (track === 'video') setV1Segments(applySpeed);
+    else if (track === 'video2') setV2Segments(applySpeed);
+    else if (track === 'audio') setA1Segments(applySpeed);
+    else setA2Segments(applySpeed);
+  };
+
+  const updateVideoSegmentProps = (
+    track: 'video' | 'video2',
+    segmentId: string,
+    patch: Partial<
+      Pick<VideoSegmentSpec, 'zoom' | 'panY' | 'fadeInSec' | 'fadeOutSec' | 'colorLook'>
+    >,
+    pushUndo = false
+  ) => {
+    if (pushUndo) {
+      pushHistory();
+    } else if (!trimHistoryPushedRef.current) {
+      pushHistory();
+      trimHistoryPushedRef.current = true;
+    }
+    const setter = track === 'video' ? setV1Segments : setV2Segments;
+    setter((prev) =>
+      prev.map((s) => (s.segmentId === segmentId ? { ...s, ...patch } : s))
+    );
+  };
+
+  // Desktop keyboard shortcuts: Space, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, ArrowLeft/Right, S, M, Delete/Backspace
+  const shortcutsRef = useRef({
+    handleUndo,
+    handleRedo,
+    splitAt,
+    deleteSliceOrClip,
+    toggleAudioMuteSegment,
+    activeTrack,
+    activeIndex,
+    activeSegmentId,
+    clampedTimeSec,
+    totalDurationSec,
+  });
+
+  useEffect(() => {
+    shortcutsRef.current = {
+      handleUndo,
+      handleRedo,
+      splitAt,
+      deleteSliceOrClip,
+      toggleAudioMuteSegment,
+      activeTrack,
+      activeIndex,
+      activeSegmentId,
+      clampedTimeSec,
+      totalDurationSec,
+    };
+  });
+
+  useEffect(() => {
+    if (isEmpty || exportedStageOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (mediaOpen || mixOpen || trimOpen || captionsSheetOpen || Boolean(transitionTargetSegId)) {
+        return;
+      }
+
+      const cur = shortcutsRef.current;
+      const lower = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if ((e.shiftKey && lower === 'z') || (!e.shiftKey && lower === 'y')) {
+          e.preventDefault();
+          cur.handleRedo();
+          return;
+        }
+        if (!e.shiftKey && lower === 'z') {
+          e.preventDefault();
+          cur.handleUndo();
+          return;
+        }
+        return;
+      }
+
+      if (e.altKey) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((wasPlaying) => {
+          if (!wasPlaying && cur.clampedTimeSec >= Math.max(0.2, cur.totalDurationSec - 0.08)) {
+            setPlayheadSec(0);
+          }
+          return !wasPlaying;
+        });
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setPlaying(false);
+        setPlayheadSec((t) => Math.max(0, Number((t - 0.25).toFixed(2))));
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setPlaying(false);
+        setPlayheadSec((t) => Math.min(cur.totalDurationSec, Number((t + 0.25).toFixed(2))));
+        return;
+      }
+
+      if (lower === 's') {
+        e.preventDefault();
+        cur.splitAt(cur.activeTrack, cur.activeIndex);
+        return;
+      }
+
+      if (lower === 'm') {
+        e.preventDefault();
+        if (
+          (cur.activeTrack === 'audio' || cur.activeTrack === 'audio2') &&
+          cur.activeSegmentId
+        ) {
+          cur.toggleAudioMuteSegment(cur.activeTrack, cur.activeSegmentId);
+        } else {
+          setV1Muted((prev) => {
+            const next = !prev;
+            toast(next ? 'Muted V1 video audio' : 'Unmuted V1 video audio');
+            return next;
+          });
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        cur.deleteSliceOrClip(cur.activeTrack, cur.activeIndex, false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isEmpty,
+    exportedStageOpen,
+    mediaOpen,
+    mixOpen,
+    trimOpen,
+    captionsSheetOpen,
+    transitionTargetSegId,
+  ]);
+
   const openTrimForSegment = (track: ActiveTrack, segmentId?: string) => {
     setContextMenu(null);
     const segs = getTrackSegments(track);
@@ -1404,7 +1858,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setPlayheadSec(tileIndexToTimeSec(idx));
 
     const menuW = 224;
-    const menuH = 296;
+    const menuH = 356;
     const x = Math.max(12, Math.min(window.innerWidth - menuW - 12, e.clientX - menuW / 2));
     const y = Math.max(68, Math.min(window.innerHeight - menuH - 16, e.clientY - menuH - 12));
     setContextMenu({ track, index: idx, segmentId: tile.segmentId, x, y });
@@ -1611,6 +2065,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         };
         setA1Segments((prev) =>
           prev.length === 0 ? computeMagneticTrackLayout([extractedSeg]) : prev
+        );
+        setV1Segments((prev) =>
+          prev.map((s) =>
+            s.segmentId === segId
+              ? { ...s, linkedAudioSegId: extractedAudioSegId }
+              : s
+          )
         );
         setV1Muted(true);
         toast.success('Extracted video audio to A1', {
@@ -2023,6 +2484,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           layoutMode: v2LayoutMode,
           transitionIn: seg.transitionIn ?? 'none',
           transitionDurationSec: seg.transitionDurationSec ?? 0.4,
+          playbackRate: clampPlaybackRate(seg.playbackRate),
+          panY: seg.panY ?? 50,
+          zoom: seg.zoom ?? 1,
+          fadeInSec: seg.fadeInSec ?? 0,
+          fadeOutSec: seg.fadeOutSec ?? 0,
+          colorLook: seg.colorLook ?? 'none',
+          linkedAudioSegId: seg.linkedAudioSegId ?? null,
         });
 
         const mapA = (
@@ -2045,6 +2513,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           duckUnderA1: isA2 ? autoDuckA2 : false,
           fadeInSec: seg.fadeInSec ?? 0,
           fadeOutSec: seg.fadeOutSec ?? 0,
+          playbackRate: clampPlaybackRate(seg.playbackRate),
         });
 
         const edl: ExportTimelineEdl & { muteV1Audio?: boolean } = {
@@ -2052,6 +2521,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           resolution,
           v2LayoutMode,
           pipPlacement,
+          canvasFitMode,
+          captionStyle,
+          captionPosY,
           v1Segments: (cloudV1.length > 0 ? cloudV1 : cloudV2).map(mapV),
           v2Segments: cloudV1.length > 0 ? cloudV2.map(mapV) : [],
           a1Segments: cloudA1.map((s) => mapA(s, a1MasterVolume, false)),
@@ -2220,8 +2692,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     if (!autoDuckA2 || a1MasterVolume <= 0.01) return false;
     return a1Segments.some((seg) => {
       if (seg.muted || seg.volume <= 0.01) return false;
+      const rate = clampPlaybackRate(seg.playbackRate);
       const segStart = seg.timelineStartSec;
-      const segEnd = segStart + Math.max(0.5, seg.trimOut - seg.trimIn);
+      const segEnd = segStart + Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
       return segEnd > startSec + 0.05 && segStart < endSec - 0.05;
     });
   };
@@ -2263,67 +2736,175 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     );
   }, [trimTarget, getTrackSegments]);
 
-  // Shared Composite Video Monitor Renderer (V1 + V2 Cutaway/PiP + Live Captions)
+  // Shared Composite Video Monitor Renderer (V1 + V2 Cutaway/PiP + Color Look + Fades + Live Captions)
   const renderMonitorContent = () => {
     const showFullCutaway = Boolean(activeV2Match && v2LayoutMode === 'cutaway');
     const showCornerPip = Boolean(activeV2Match && v2LayoutMode === 'pip');
 
-    const v1VideoSrc = activeV1Match?.segment.sourceUrl ?? undefined;
-    const v2VideoSrc = activeV2Match?.segment.sourceUrl ?? undefined;
+    const v1Seg = activeV1Match?.segment;
+    const v2Seg = activeV2Match?.segment;
+    const v1VideoSrc = v1Seg?.sourceUrl ?? undefined;
+    const v2VideoSrc = v2Seg?.sourceUrl ?? undefined;
     const v1FallbackImg =
-      currentV1Tile?.imageUrl ??
-      activeV1Match?.segment.thumbnails[0] ??
-      GALLERY_SEQUENCE[0];
+      currentV1Tile?.imageUrl ?? v1Seg?.thumbnails[0] ?? GALLERY_SEQUENCE[0];
     const v2FallbackImg =
-      currentV2Tile?.imageUrl ??
-      activeV2Match?.segment.thumbnails[0] ??
-      stageVideoImg;
+      currentV2Tile?.imageUrl ?? v2Seg?.thumbnails[0] ?? stageVideoImg;
+
+    const v1PanY = v1Seg?.panY ?? 50;
+    const v1Zoom = v1Seg?.zoom ?? 1;
+    const v1Filter = COLOR_LOOK_FILTERS[v1Seg?.colorLook ?? 'none'];
+    const v1Opacity = v1Seg ? computeVideoFadeOpacity(v1Seg, v1LookupSec) : 1;
+
+    const v2PanY = v2Seg?.panY ?? 50;
+    const v2Zoom = v2Seg?.zoom ?? 1;
+    const v2Filter = COLOR_LOOK_FILTERS[v2Seg?.colorLook ?? 'none'];
+    const v2Opacity = v2Seg ? computeVideoFadeOpacity(v2Seg, clampedTimeSec) : 1;
+
+    const v1MediaStyle: React.CSSProperties = {
+      objectPosition:
+        canvasFitMode === 'fill'
+          ? `50% ${v1PanY}%`
+          : !v1VideoSrc
+            ? (currentV1Tile?.objectPos ?? '50% 16%')
+            : undefined,
+      transform: canvasFitMode === 'fill' && v1Zoom > 1 ? `scale(${v1Zoom})` : undefined,
+      filter: v1Filter !== 'none' ? v1Filter : undefined,
+      opacity: v1Opacity,
+    };
+
+    const v2MediaStyle: React.CSSProperties = {
+      objectPosition:
+        canvasFitMode === 'fill'
+          ? `50% ${v2PanY}%`
+          : !v2VideoSrc
+            ? (currentV2Tile?.objectPos ?? '50% 16%')
+            : undefined,
+      transform: canvasFitMode === 'fill' && v2Zoom > 1 ? `scale(${v2Zoom})` : undefined,
+      filter: v2Filter !== 'none' ? v2Filter : undefined,
+      opacity: v2Opacity,
+    };
 
     return (
       <>
-        {/* Base V1 Layer */}
-        {v1VideoSrc ? (
-          <video
-            ref={videoElRef}
-            src={v1VideoSrc}
-            playsInline
-            muted={!playing || v1Muted}
-            className={
-              canvasFitMode === 'fit'
-                ? 'w-full h-full object-contain bg-black'
-                : 'w-full h-full object-cover object-center'
-            }
-          />
-        ) : (
-          <img
-            src={v1FallbackImg}
-            alt={`V1 ${formatTime(clampedTimeSec)}`}
-            style={{ objectPosition: currentV1Tile?.objectPos ?? '50% 16%' }}
-            className="w-full h-full object-cover transition-[object-position] duration-150"
-          />
-        )}
+        {/* Base V1 Layer (Fit / Fill / Blur) */}
+        <div className="relative w-full h-full bg-black overflow-hidden">
+          {canvasFitMode === 'blur' && (
+            v1VideoSrc ? (
+              <video
+                ref={blurVideoElRef}
+                src={v1VideoSrc}
+                playsInline
+                muted
+                aria-hidden="true"
+                style={{
+                  filter: v1Filter !== 'none' ? v1Filter : undefined,
+                  opacity: 0.65 * v1Opacity,
+                }}
+                className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-65 pointer-events-none"
+              />
+            ) : (
+              <img
+                src={v1FallbackImg}
+                alt=""
+                aria-hidden="true"
+                style={{
+                  filter: v1Filter !== 'none' ? v1Filter : undefined,
+                  opacity: 0.65 * v1Opacity,
+                }}
+                className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-65 pointer-events-none"
+              />
+            )
+          )}
+
+          {v1VideoSrc ? (
+            <video
+              ref={videoElRef}
+              src={v1VideoSrc}
+              playsInline
+              muted={!playing || v1Muted}
+              style={v1MediaStyle}
+              className={
+                canvasFitMode === 'blur'
+                  ? 'relative z-[1] w-full h-full object-contain'
+                  : canvasFitMode === 'fit'
+                    ? 'w-full h-full object-contain bg-black'
+                    : 'w-full h-full object-cover'
+              }
+            />
+          ) : (
+            <img
+              src={v1FallbackImg}
+              alt={`V1 ${formatTime(clampedTimeSec)}`}
+              style={v1MediaStyle}
+              className={
+                canvasFitMode === 'blur'
+                  ? 'relative z-[1] w-full h-full object-contain'
+                  : canvasFitMode === 'fit'
+                    ? 'w-full h-full object-contain bg-black'
+                    : 'w-full h-full object-cover transition-[object-position] duration-150'
+              }
+            />
+          )}
+        </div>
 
         {/* V2 Layer: Full-Frame Cutaway OR Rounded Corner Picture-in-Picture */}
         {showFullCutaway && (
-          <div className="absolute inset-0 z-10 bg-black">
+          <div className="absolute inset-0 z-10 bg-black overflow-hidden">
+            {canvasFitMode === 'blur' && (
+              v2VideoSrc ? (
+                <video
+                  ref={v2BlurVideoElRef}
+                  src={v2VideoSrc}
+                  muted
+                  playsInline
+                  aria-hidden="true"
+                  style={{
+                    filter: v2Filter !== 'none' ? v2Filter : undefined,
+                    opacity: 0.65 * v2Opacity,
+                  }}
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-65 pointer-events-none"
+                />
+              ) : (
+                <img
+                  src={v2FallbackImg}
+                  alt=""
+                  aria-hidden="true"
+                  style={{
+                    filter: v2Filter !== 'none' ? v2Filter : undefined,
+                    opacity: 0.65 * v2Opacity,
+                  }}
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-65 pointer-events-none"
+                />
+              )
+            )}
+
             {v2VideoSrc ? (
               <video
                 ref={v2VideoElRef}
                 src={v2VideoSrc}
                 muted
                 playsInline
+                style={v2MediaStyle}
                 className={
-                  canvasFitMode === 'fit'
-                    ? 'w-full h-full object-contain bg-black'
-                    : 'w-full h-full object-cover object-center'
+                  canvasFitMode === 'blur'
+                    ? 'relative z-[1] w-full h-full object-contain'
+                    : canvasFitMode === 'fit'
+                      ? 'w-full h-full object-contain bg-black'
+                      : 'w-full h-full object-cover'
                 }
               />
             ) : (
               <img
                 src={v2FallbackImg}
                 alt={`V2 Cutaway ${formatTime(clampedTimeSec)}`}
-                style={{ objectPosition: currentV2Tile?.objectPos ?? '50% 16%' }}
-                className="w-full h-full object-cover"
+                style={v2MediaStyle}
+                className={
+                  canvasFitMode === 'blur'
+                    ? 'relative z-[1] w-full h-full object-contain'
+                    : canvasFitMode === 'fit'
+                      ? 'w-full h-full object-contain bg-black'
+                      : 'w-full h-full object-cover'
+                }
               />
             )}
           </div>
@@ -2363,7 +2944,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               }
             }}
             title="Drag PiP to snap to any corner"
-            style={{ width: `${pipPlacement.scalePct}%` }}
+            style={{ width: `${pipPlacement.scalePct}%`, opacity: v2Opacity }}
             className={`absolute ${pipCornerPosClass[effectivePipCorner]} aspect-video rounded-xl border shadow-studio overflow-hidden bg-black z-10 transition-all duration-150 ${
               !playing ? 'cursor-grab active:cursor-grabbing' : ''
             } ${
@@ -2378,16 +2959,33 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 src={v2VideoSrc}
                 muted
                 playsInline
+                style={{
+                  filter: v2Filter !== 'none' ? v2Filter : undefined,
+                  transform: v2Zoom > 1 ? `scale(${v2Zoom})` : undefined,
+                }}
                 className="w-full h-full object-cover object-top pointer-events-none"
               />
             ) : (
               <img
                 src={v2FallbackImg}
                 alt={`V2 PiP ${formatTime(clampedTimeSec)}`}
-                style={{ objectPosition: currentV2Tile?.objectPos ?? '50% 16%' }}
+                style={{
+                  objectPosition: currentV2Tile?.objectPos ?? '50% 16%',
+                  filter: v2Filter !== 'none' ? v2Filter : undefined,
+                  transform: v2Zoom > 1 ? `scale(${v2Zoom})` : undefined,
+                }}
                 className="w-full h-full object-cover pointer-events-none"
               />
             )}
+          </div>
+        )}
+
+        {/* Live Pan Y Reframe HUD Pill while dragging vertically in Fill mode */}
+        {reframeDragging && !playing && (
+          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-25">
+            <span className="px-2.5 py-1 rounded-full bg-black/80 text-white font-mono text-[10.5px] font-semibold tabular-nums shadow-studio">
+              Pan Y: {Math.round(v1PanY)}%
+            </span>
           </div>
         )}
 
@@ -2415,10 +3013,29 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Synchronized Editorial Lower-Third Captions */}
+        {/* Synchronized Editorial Captions (Style Presets + Vertical Position) */}
         {activeCaptionCue && (
-          <div className="pointer-events-none absolute inset-x-3 bottom-2.5 z-20 flex justify-center">
-            <span className="px-3 py-1 rounded-lg bg-black/75 text-white text-xs sm:text-sm font-semibold text-center leading-snug max-w-[92%]">
+          <div
+            style={{ top: `${captionPosY}%`, transform: 'translateY(-50%)' }}
+            className="pointer-events-none absolute inset-x-3 z-20 flex justify-center"
+          >
+            <span
+              style={
+                captionStyle === 'outline'
+                  ? {
+                      textShadow:
+                        '0 2px 6px rgba(0,0,0,0.95), -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000',
+                    }
+                  : undefined
+              }
+              className={
+                captionStyle === 'outline'
+                  ? 'px-2 py-0.5 text-white text-sm sm:text-base font-extrabold uppercase tracking-tight text-center leading-snug max-w-[92%]'
+                  : captionStyle === 'minimal'
+                    ? 'px-2.5 py-0.5 rounded bg-black/35 backdrop-blur-[2px] text-white/95 text-xs sm:text-sm font-medium tracking-wide text-center leading-snug max-w-[92%]'
+                    : 'px-3 py-1 rounded-lg bg-black/75 text-white text-xs sm:text-sm font-semibold text-center leading-snug max-w-[92%]'
+              }
+            >
               {activeCaptionCue.text}
             </span>
           </div>
@@ -2695,19 +3312,25 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
               <button
                 type="button"
-                onClick={() => setCanvasFitMode((m) => (m === 'fit' ? 'fill' : 'fit'))}
+                onClick={() =>
+                  setCanvasFitMode((m) =>
+                    m === 'fit' ? 'fill' : m === 'fill' ? 'blur' : 'fit'
+                  )
+                }
                 title={
                   canvasFitMode === 'fit'
-                    ? 'Showing full frame (Fit). Click to center-crop (Fill).'
-                    : 'Center-cropped (Fill). Click to show full frame (Fit).'
+                    ? 'Showing full frame (Fit). Click to crop & reframe (Fill).'
+                    : canvasFitMode === 'fill'
+                      ? 'Center-cropped (Fill — drag monitor vertically to pan). Click for blurred backdrop (Blur).'
+                      : 'Blurred backdrop (Blur). Click to show full frame (Fit).'
                 }
                 className={`px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap transition-colors ${
-                  canvasFitMode === 'fill'
+                  canvasFitMode !== 'fit'
                     ? 'bg-ink text-white border-ink'
                     : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
                 }`}
               >
-                {canvasFitMode === 'fit' ? 'Fit' : 'Fill'}
+                {canvasFitMode === 'fit' ? 'Fit' : canvasFitMode === 'fill' ? 'Fill' : 'Blur'}
               </button>
 
               {aspect === '9:16' && (
@@ -2795,17 +3418,84 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </div>
           )}
 
-          {/* 2. COMPACT PREVIEW MONITOR (V1 + V2 Cutaway/PiP + Safe Zones + Synchronized Captions) */}
+          {/* 2. COMPACT PREVIEW MONITOR (V1 + V2 Cutaway/PiP + Reframe Pan Y + Safe Zones + Synchronized Captions) */}
           <div className="shrink-0 flex items-center justify-center pt-0.5">
             <div
               ref={monitorContainerRef}
-              className={`relative rounded-2xl overflow-hidden bg-canvas-recessed border border-line transition-all duration-300 ${editingMonitorClass}`}
+              onPointerDown={(e) => {
+                if (
+                  canvasFitMode !== 'fill' ||
+                  playing ||
+                  pipDragging ||
+                  !activeV1Match
+                ) {
+                  return;
+                }
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setReframeDragging(true);
+                reframeStartRef.current = {
+                  startY: e.clientY,
+                  startPanY: activeV1Match.segment.panY ?? 50,
+                  segId: activeV1Match.segment.segmentId,
+                  historyPushed: false,
+                };
+              }}
+              onPointerMove={(e) => {
+                if (!reframeDragging || !reframeStartRef.current || !monitorContainerRef.current) {
+                  return;
+                }
+                const rect = monitorContainerRef.current.getBoundingClientRect();
+                const dy = e.clientY - reframeStartRef.current.startY;
+                if (!reframeStartRef.current.historyPushed && Math.abs(dy) > 3) {
+                  pushHistory();
+                  reframeStartRef.current.historyPushed = true;
+                }
+                const nextPanY = Math.round(
+                  Math.max(
+                    0,
+                    Math.min(
+                      100,
+                      reframeStartRef.current.startPanY -
+                        (dy / Math.max(120, rect.height)) * 100
+                    )
+                  )
+                );
+                const targetId = reframeStartRef.current.segId;
+                setV1Segments((prev) =>
+                  prev.map((s) => (s.segmentId === targetId ? { ...s, panY: nextPanY } : s))
+                );
+              }}
+              onPointerUp={(e) => {
+                if (!reframeDragging) return;
+                setReframeDragging(false);
+                reframeStartRef.current = null;
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+              }}
+              onPointerCancel={() => {
+                if (!reframeDragging) return;
+                setReframeDragging(false);
+                reframeStartRef.current = null;
+              }}
+              title={
+                canvasFitMode === 'fill' && !playing && activeV1Match
+                  ? 'Drag vertically to reframe (Pan Y)'
+                  : undefined
+              }
+              className={`relative rounded-2xl overflow-hidden bg-canvas-recessed border border-line transition-all duration-300 select-none ${
+                canvasFitMode === 'fill' && !playing && !pipDragging && activeV1Match
+                  ? 'cursor-ns-resize touch-none'
+                  : ''
+              } ${editingMonitorClass}`}
             >
               {renderMonitorContent()}
             </div>
           </div>
 
-          {/* 3. Playback + Undo + Track Selector + V2 Mode / Burn CC Pills + Timecode Strip */}
+          {/* 3. Playback + Undo/Redo + Track Selector + V2 Mode / Burn CC Pills + Timecode Strip */}
           <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-0.5 shrink-0">
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
               <button
@@ -2830,6 +3520,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
               >
                 <ArrowCounterClockwise weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+              </button>
+
+              <button
+                type="button"
+                disabled={future.length === 0}
+                onClick={handleRedo}
+                aria-label="Redo (Ctrl+Shift+Z)"
+                title="Redo (Ctrl+Shift+Z)"
+                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
+              >
+                <ArrowClockwise weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
               </button>
 
               <button
@@ -3757,6 +4458,33 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               <span>Merge with Neighbor</span>
             </button>
 
+            {(contextMenu.track === 'video' || contextMenu.track === 'video2') && (
+              <button
+                type="button"
+                onClick={() =>
+                  void handleExtractAudioToA1(
+                    contextMenu.track as 'video' | 'video2',
+                    contextMenu.segmentId
+                  )
+                }
+                className="w-full px-2.5 py-2 rounded-xl hover:bg-canvas-recessed text-left text-xs font-medium text-ink flex items-center gap-2 transition-colors"
+              >
+                <Waveform weight="bold" className="w-3.5 h-3.5 text-ink-secondary" />
+                <span>Extract Audio to A1</span>
+              </button>
+            )}
+
+            {contextMenu.track === 'video' && (
+              <button
+                type="button"
+                onClick={() => handleFreezeFrame(contextMenu.index)}
+                className="w-full px-2.5 py-2 rounded-xl hover:bg-canvas-recessed text-left text-xs font-medium text-ink flex items-center gap-2 transition-colors"
+              >
+                <Camera weight="bold" className="w-3.5 h-3.5 text-ink-secondary" />
+                <span>Freeze 2s</span>
+              </button>
+            )}
+
             {(contextMenu.track === 'audio' || contextMenu.track === 'audio2') && (
               <button
                 type="button"
@@ -3809,7 +4537,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 <p className="font-mono text-[11px] text-ink-secondary tabular-nums mt-0.5">
                   {formatMonoTimestamp(trimSegment.trimIn)} →{' '}
                   {formatMonoTimestamp(trimSegment.trimOut)} ·{' '}
-                  {(trimSegment.trimOut - trimSegment.trimIn).toFixed(1)}s active
+                  {(
+                    (trimSegment.trimOut - trimSegment.trimIn) /
+                    clampPlaybackRate(trimSegment.playbackRate)
+                  ).toFixed(1)}
+                  s active ({clampPlaybackRate(trimSegment.playbackRate)}×)
                 </p>
               </div>
               <button
@@ -3940,6 +4672,167 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
                 />
               </div>
+
+              {/* Clip Speed Presets (Video & Audio) */}
+              <div className="pt-2 border-t border-line space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-ink">Playback Speed</span>
+                  <span className="font-mono text-ink-secondary tabular-nums">
+                    {clampPlaybackRate(trimSegment.playbackRate)}×
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 gap-1">
+                  {SPEED_PRESETS.map((rate) => {
+                    const isActive =
+                      Math.abs(clampPlaybackRate(trimSegment.playbackRate) - rate) < 0.01;
+                    return (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() =>
+                          updateSegmentSpeed(trimTarget.track, trimSegment.segmentId, rate)
+                        }
+                        className={`py-1.5 rounded-full font-mono text-[10.5px] font-semibold border transition-colors ${
+                          isActive
+                            ? 'bg-ink text-white border-ink'
+                            : 'bg-white text-ink border-line hover:border-line-strong'
+                        }`}
+                      >
+                        {rate}×
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {(trimTarget.track === 'video' || trimTarget.track === 'video2') && (
+                <>
+                  {/* Color Look Presets */}
+                  <div className="pt-2 border-t border-line space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-ink">Color Look</span>
+                      <span className="font-mono text-ink-secondary capitalize">
+                        {COLOR_LOOK_OPTIONS.find(
+                          (o) =>
+                            o.id === ((trimSegment as VideoSegmentSpec).colorLook ?? 'none')
+                        )?.label ?? 'Clean'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {COLOR_LOOK_OPTIONS.map((look) => {
+                        const isActive =
+                          ((trimSegment as VideoSegmentSpec).colorLook ?? 'none') === look.id;
+                        return (
+                          <button
+                            key={look.id}
+                            type="button"
+                            onClick={() =>
+                              updateVideoSegmentProps(
+                                trimTarget.track as 'video' | 'video2',
+                                trimSegment.segmentId,
+                                { colorLook: look.id },
+                                true
+                              )
+                            }
+                            className={`py-1.5 rounded-full text-[10.5px] font-semibold border transition-colors ${
+                              isActive
+                                ? 'bg-ink text-white border-ink'
+                                : 'bg-white text-ink border-line hover:border-line-strong'
+                            }`}
+                          >
+                            {look.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Reframe Zoom (1.0×–2.0×) */}
+                  <div className="pt-2 border-t border-line space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="trim-video-zoom" className="font-medium text-ink">
+                        Reframe Zoom
+                      </label>
+                      <span className="font-mono text-ink-secondary tabular-nums">
+                        {((trimSegment as VideoSegmentSpec).zoom ?? 1).toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      id="trim-video-zoom"
+                      type="range"
+                      min={1}
+                      max={2}
+                      step={0.05}
+                      value={(trimSegment as VideoSegmentSpec).zoom ?? 1}
+                      onChange={(e) =>
+                        updateVideoSegmentProps(
+                          trimTarget.track as 'video' | 'video2',
+                          trimSegment.segmentId,
+                          { zoom: Number(Number(e.target.value).toFixed(2)) }
+                        )
+                      }
+                      className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                    />
+                  </div>
+
+                  {/* Video Fade In / Fade Out (0–2.5s) */}
+                  <div className="pt-2 border-t border-line grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="trim-v-fade-in" className="font-medium text-ink">
+                          Video Fade In
+                        </label>
+                        <span className="font-mono text-ink-secondary tabular-nums">
+                          {((trimSegment as VideoSegmentSpec).fadeInSec ?? 0).toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        id="trim-v-fade-in"
+                        type="range"
+                        min={0}
+                        max={2.5}
+                        step={0.1}
+                        value={(trimSegment as VideoSegmentSpec).fadeInSec ?? 0}
+                        onChange={(e) =>
+                          updateVideoSegmentProps(
+                            trimTarget.track as 'video' | 'video2',
+                            trimSegment.segmentId,
+                            { fadeInSec: Number(Number(e.target.value).toFixed(1)) }
+                          )
+                        }
+                        className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="trim-v-fade-out" className="font-medium text-ink">
+                          Video Fade Out
+                        </label>
+                        <span className="font-mono text-ink-secondary tabular-nums">
+                          {((trimSegment as VideoSegmentSpec).fadeOutSec ?? 0).toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        id="trim-v-fade-out"
+                        type="range"
+                        min={0}
+                        max={2.5}
+                        step={0.1}
+                        value={(trimSegment as VideoSegmentSpec).fadeOutSec ?? 0}
+                        onChange={(e) =>
+                          updateVideoSegmentProps(
+                            trimTarget.track as 'video' | 'video2',
+                            trimSegment.segmentId,
+                            { fadeOutSec: Number(Number(e.target.value).toFixed(1)) }
+                          )
+                        }
+                        className="w-full accent-[#0A0A0B] cursor-pointer h-1 bg-line rounded-full"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
               {(trimTarget.track === 'audio' || trimTarget.track === 'audio2') && (
                 <div className="pt-2 border-t border-line grid grid-cols-2 gap-3">
@@ -4352,11 +5245,67 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             </button>
           </div>
 
-          <div className="max-h-[34vh] overflow-y-auto no-scrollbar space-y-1.5">
+          {/* Caption Style Presets + Vertical Position */}
+          <div className="space-y-2.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-ink">Caption Style</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {CAPTION_STYLE_OPTIONS.map((opt) => {
+                  const active = captionStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setCaptionStyle(opt.id)}
+                      className={`py-1.5 px-2 rounded-full text-[11px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-ink text-white border-ink'
+                          : 'bg-white text-ink border-line-strong hover:border-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-ink">Vertical Position</span>
+                <span className="font-mono text-[10.5px] text-ink-secondary tabular-nums">
+                  {CAPTION_POS_OPTIONS.find((p) => p.y === captionPosY)?.label ?? `${captionPosY}%`}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {CAPTION_POS_OPTIONS.map((pos) => {
+                  const active = captionPosY === pos.y;
+                  return (
+                    <button
+                      key={pos.label}
+                      type="button"
+                      onClick={() => setCaptionPosY(pos.y)}
+                      className={`py-1.5 px-2 rounded-full text-[11px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-ink text-white border-ink'
+                          : 'bg-white text-ink border-line-strong hover:border-ink'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="max-h-[30vh] overflow-y-auto no-scrollbar space-y-1.5">
             {captions.map((cue) => (
               <div
                 key={cue.id}
-                className="px-3 py-2 rounded-xl border border-line flex items-center justify-between gap-2 text-xs"
+                className="px-3 py-2 rounded-xl border border-line focus-within:border-ink flex items-center justify-between gap-2 text-xs transition-colors"
               >
                 <input
                   type="text"
@@ -4367,6 +5316,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       prev.map((c) => (c.id === cue.id ? { ...c, text: nextText } : c))
                     );
                   }}
+                  aria-label={`Edit caption at ${formatMonoTimestamp(cue.startSec)}`}
                   className="flex-1 min-w-0 bg-transparent text-ink font-medium focus:outline-none"
                 />
                 <span className="font-mono text-[10px] text-ink-muted shrink-0 tabular-nums">

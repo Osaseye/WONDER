@@ -569,15 +569,24 @@ export async function probeVideoEmbeddedAudio(
 }
 
 /**
+ * Clamps a segment playback rate into the supported [0.5, 2.0] range (default 1.0).
+ */
+export function clampPlaybackRate(rate?: number): number {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return 1;
+  return Math.min(2, Math.max(0.5, rate));
+}
+
+/**
  * CapCut-style magnetic ripple helper that packs sequential segments back-to-back
- * with zero gaps (`timelineStartSec` accumulating `Math.max(0.5, seg.trimOut - seg.trimIn)`).
+ * with zero gaps (`timelineStartSec` accumulating `Math.max(0.5, (seg.trimOut - seg.trimIn) / rate)`).
  */
 export function computeMagneticTrackLayout<
-  T extends { trimIn: number; trimOut: number; timelineStartSec: number },
+  T extends { trimIn: number; trimOut: number; timelineStartSec: number; playbackRate?: number },
 >(segments: T[]): T[] {
   let cursorSec = 0;
   return segments.map((seg) => {
-    const clipDuration = Math.max(0.5, seg.trimOut - seg.trimIn);
+    const rate = clampPlaybackRate(seg.playbackRate);
+    const clipDuration = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
     const timelineStartSec = Number(cursorSec.toFixed(4));
     cursorSec += clipDuration;
     return {
@@ -589,10 +598,10 @@ export function computeMagneticTrackLayout<
 
 /**
  * Given timeline playhead `timeSec`, returns the segment covering `timeSec` and
- * the exact `sourceTimeSec = segment.trimIn + (timeSec - segment.timelineStartSec)`.
+ * the exact `sourceTimeSec = segment.trimIn + (timeSec - segment.timelineStartSec) * rate`.
  */
 export function findActiveSegmentAtTime<
-  T extends { trimIn: number; trimOut: number; timelineStartSec: number },
+  T extends { trimIn: number; trimOut: number; timelineStartSec: number; playbackRate?: number },
 >(
   segments: T[],
   timeSec: number
@@ -603,12 +612,13 @@ export function findActiveSegmentAtTime<
 
   for (let index = 0; index < segments.length; index += 1) {
     const segment = segments[index];
+    const rate = clampPlaybackRate(segment.playbackRate);
     const startSec = segment.timelineStartSec;
-    const durationSec = Math.max(0.5, segment.trimOut - segment.trimIn);
+    const durationSec = Math.max(0.5, (segment.trimOut - segment.trimIn) / rate);
     const endSec = startSec + durationSec;
 
     if (timeSec >= startSec && timeSec < endSec) {
-      const sourceTimeSec = segment.trimIn + (timeSec - segment.timelineStartSec);
+      const sourceTimeSec = segment.trimIn + (timeSec - segment.timelineStartSec) * rate;
       return {
         segment,
         sourceTimeSec,
@@ -812,7 +822,8 @@ export class StudioRealtimeAudioMixer {
           clamp01(seg.volume) > 0.001
       );
 
-      const segDuration = Math.max(0.5, seg.trimOut - seg.trimIn);
+      const rate = clampPlaybackRate(seg.playbackRate);
+      const segDuration = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
       const segElapsed = Math.max(0, timeSec - seg.timelineStartSec);
       const segRemaining = Math.max(0, segDuration - segElapsed);
       let fadeGain = 1;
@@ -834,6 +845,10 @@ export class StudioRealtimeAudioMixer {
           audio.pause();
         }
         continue;
+      }
+
+      if (Math.abs(audio.playbackRate - rate) > 0.001) {
+        audio.playbackRate = rate;
       }
 
       const targetSourceSec = Math.max(0, activeMatch.sourceTimeSec);
