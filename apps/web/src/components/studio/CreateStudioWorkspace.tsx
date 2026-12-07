@@ -31,12 +31,25 @@ import {
   Eye,
   CornersOut,
   Camera,
+  FolderSimple,
+  FloppyDisk,
+  PencilSimple,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import type { StudioRender, VisualRender } from '@/data/studioVoices';
 import { loadStudioPreferences } from '@/lib/studioSettings';
 import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia';
+import { formatHumanMediaName } from '@/lib/mediaLabels';
+import {
+  createDraftId,
+  deleteCreateDraft,
+  formatDraftSavedTime,
+  loadCreateDrafts,
+  renameCreateDraft,
+  saveCreateDraft,
+  type StudioProjectDraft,
+} from '@/lib/createDrafts';
 import {
   uploadFileToR2,
   wonderApi,
@@ -499,6 +512,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [mediaTab, setMediaTab] = useState<'visual' | 'voice'>('visual');
   const [savedVoiceRenders, setSavedVoiceRenders] = useState<StudioRender[]>([]);
   const [savedVisualRenders, setSavedVisualRenders] = useState<VisualRender[]>([]);
+  const [drafts, setDrafts] = useState<StudioProjectDraft[]>(() => loadCreateDrafts());
+  const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
+  const [projectTitle, setProjectTitle] = useState<string>('Untitled Project');
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [editingDraftTitle, setEditingDraftTitle] = useState('');
   const [hasLoadedLibraryMedia, setHasLoadedLibraryMedia] = useState<boolean>(false);
   const [loadingLibraryMedia, setLoadingLibraryMedia] = useState<boolean>(false);
 
@@ -1867,16 +1886,18 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const addVideoSegment = (
     v: VisualRender,
     mode: 'append' | 'stack',
-    explicitSegId?: string
+    explicitSegId?: string,
+    silent = false
   ): string => {
     pushHistory();
     const segId = explicitSegId ?? `vseg-${idCounterRef.current++}`;
     const color = CLIP_COLORS[videoColorIdxRef.current++ % CLIP_COLORS.length];
     const initialDur = Math.max(1, v.durationSec || 6);
+    const displayTitle = formatHumanMediaName(v.title, 'Video Clip');
 
     const newSeg: VideoSegmentSpec = {
       segmentId: segId,
-      title: v.title || 'Studio Clip',
+      title: displayTitle,
       color,
       sourceUrl: v.videoUrl ?? null,
       r2Key: v.r2Key ?? null,
@@ -1895,13 +1916,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       setV2Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
       setActiveTrack('video2');
       setPlayheadSec(startBefore);
-      toast.success(`Stacked "${v.title}" on V2 (${v2LayoutMode === 'pip' ? 'PiP' : 'Cutaway'})`);
+      if (!silent) {
+        toast.success(`Stacked on V2 (${v2LayoutMode === 'pip' ? 'PiP' : 'Cutaway'})`);
+      }
     } else {
       const startBefore = getTrackEndSec(v1Segments);
       setV1Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
       setActiveTrack('video');
       setPlayheadSec(startBefore);
-      toast.success(`Added "${v.title}" to V1 ribbon`);
+      if (!silent) {
+        toast.success('Video added to timeline');
+      }
     }
 
     setMouthSynced(false);
@@ -1942,17 +1967,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const addAudioSegment = (
     a: StudioRender,
     mode: 'stack' | 'append',
-    explicitSegId?: string
+    explicitSegId?: string,
+    silent = false
   ): string => {
     pushHistory();
     const segId = explicitSegId ?? `aseg-${idCounterRef.current++}`;
     const color = CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length];
     const initialDur = Math.max(1, a.durationSec || 6);
     const targetIsA2 = mode === 'stack' && a1Segments.length > 0;
+    const displayTitle = formatHumanMediaName(a.title, 'Audio Clip');
 
     const newSeg: AudioSegmentSpec = {
       segmentId: segId,
-      title: a.title || 'Audio Track',
+      title: displayTitle,
       color,
       sourceUrl: a.audioUrl ?? null,
       r2Key: a.r2Key ?? null,
@@ -1972,13 +1999,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       setA2Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
       setActiveTrack('audio2');
       setPlayheadSec(startBefore);
-      toast.success(`Stacked "${a.title}" on A2 (Auto-Duck ready)`);
+      if (!silent) {
+        toast.success('Stacked audio on A2 (Auto-Duck ready)');
+      }
     } else {
       const startBefore = getTrackEndSec(a1Segments);
       setA1Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
       setActiveTrack('audio');
       setPlayheadSec(startBefore);
-      toast.success(`Added "${a.title}" to A1 voice ribbon`);
+      if (!silent) {
+        toast.success('Audio added to timeline');
+      }
     }
 
     setMouthSynced(false);
@@ -2021,7 +2052,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
     const segId = `vseg-${idCounterRef.current++}`;
     const extractedAudioSegId = `aseg-${idCounterRef.current++}`;
-    const cleanTitle = file.name.replace(/\.[^.]+$/, '');
+    const cleanTitle = formatHumanMediaName(file.name, 'Video Clip');
     const targetMode: 'append' | 'stack' =
       activeTrack === 'video2' && v1Segments.length > 0 ? 'stack' : 'append';
     const shouldAutoExtract = a1Segments.length === 0 && targetMode === 'append';
@@ -2038,8 +2069,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         videoUrl: blobUrl,
       },
       targetMode,
-      segId
+      segId,
+      true
     );
+    toast.success(targetMode === 'stack' ? 'Video stacked on V2' : 'Video added to timeline');
     e.target.value = '';
 
     // Automatically probe & extract embedded audio from the uploaded video onto A1 when A1 is empty
@@ -2074,9 +2107,6 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           )
         );
         setV1Muted(true);
-        toast.success('Extracted video audio to A1', {
-          description: 'Edit, fade, trim, or mute the audio ribbon independently.',
-        });
       });
     }
 
@@ -2110,9 +2140,6 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             )
           );
         }
-        toast.success('Video uploaded', {
-          description: `${asset.name} is ready on your timeline.`,
-        });
         return asset;
       })
       .catch(() => null)
@@ -2130,6 +2157,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     localObjectUrlsRef.current.push(blobUrl);
 
     const segId = `aseg-${idCounterRef.current++}`;
+    const cleanTitle = formatHumanMediaName(file.name, 'Audio Clip');
     const targetMode: 'stack' | 'append' =
       a1Segments.length > 0 && (a2Segments.length === 0 || activeTrack === 'audio2')
         ? 'stack'
@@ -2138,18 +2166,20 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     addAudioSegment(
       {
         id: `upload-a-${idCounterRef.current++}`,
-        title: file.name.replace(/\.[^.]+$/, ''),
-        voiceName: 'Computer Audio',
+        title: cleanTitle,
+        voiceName: 'Uploaded Audio',
         mode: 'Convert',
         durationSec: 6,
         format: 'WAV 48kHz',
-        createdAt: 'Computer',
+        createdAt: 'Device',
         audioUrl: blobUrl,
         bars: Array.from({ length: 24 }, (_, idx) => 30 + ((idx * 37 + 19) % 64)),
       },
       targetMode,
-      segId
+      segId,
+      true
     );
+    toast.success(targetMode === 'stack' ? 'Audio stacked on A2' : 'Audio added to timeline');
     e.target.value = '';
 
     const uploadPromise = uploadFileToR2(file, {
@@ -2169,9 +2199,6 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           );
         setA1Segments(patchAsset);
         setA2Segments(patchAsset);
-        toast.success('Audio uploaded', {
-          description: `${asset.name} is ready on your timeline.`,
-        });
         return asset;
       })
       .catch(() => null)
@@ -2223,9 +2250,128 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     };
   };
 
+  const handleSaveDraft = (explicitTitle?: string) => {
+    const cleanTitle = (explicitTitle ?? projectTitle).trim() || 'Untitled Project';
+    const draftId = currentDraftId ?? createDraftId();
+    const totalClips =
+      v1Segments.length + v2Segments.length + a1Segments.length + a2Segments.length;
+    if (totalClips === 0) {
+      toast('Add a clip first before saving a draft');
+      return;
+    }
+
+    const firstThumb =
+      v1Segments[0]?.thumbnails?.[0] ?? v2Segments[0]?.thumbnails?.[0] ?? null;
+    const nextDrafts = saveCreateDraft({
+      id: draftId,
+      cloudProjectId: projectIdRef.current,
+      title: cleanTitle,
+      updatedAt: new Date().toISOString(),
+      aspect,
+      resolution,
+      canvasFitMode,
+      v2LayoutMode,
+      pipPlacement,
+      v1Segments,
+      v2Segments,
+      a1Segments,
+      a2Segments,
+      captions,
+      burnCaptions,
+      captionStyle,
+      captionPosY,
+      v1Muted,
+      v1MasterVolume,
+      a1MasterVolume,
+      a2MasterVolume,
+      autoDuckA2,
+      mouthSynced,
+      durationSec: totalDurationSec,
+      clipCount: totalClips,
+      thumbnailUrl: firstThumb,
+    });
+    setDrafts(nextDrafts);
+    setCurrentDraftId(draftId);
+    setProjectTitle(cleanTitle);
+    toast.success(`Saved draft "${cleanTitle}"`);
+  };
+
+  const handleOpenDraft = (draft: StudioProjectDraft) => {
+    setPlaying(false);
+    setExportedStageOpen(false);
+    setV1Segments(draft.v1Segments ?? []);
+    setV2Segments(draft.v2Segments ?? []);
+    setA1Segments(draft.a1Segments ?? []);
+    setA2Segments(draft.a2Segments ?? []);
+    setAspect(draft.aspect ?? '16:9');
+    setResolution(draft.resolution ?? '1080p');
+    setCanvasFitMode(draft.canvasFitMode ?? 'fit');
+    setV2LayoutMode(draft.v2LayoutMode ?? 'cutaway');
+    if (draft.pipPlacement) setPipPlacement(draft.pipPlacement);
+    setCaptions(draft.captions ?? []);
+    setBurnCaptions(Boolean(draft.burnCaptions));
+    setCaptionStyle(draft.captionStyle ?? 'pill');
+    setCaptionPosY(typeof draft.captionPosY === 'number' ? draft.captionPosY : 84);
+    setV1Muted(Boolean(draft.v1Muted));
+    setV1MasterVolume(typeof draft.v1MasterVolume === 'number' ? draft.v1MasterVolume : 0.85);
+    setA1MasterVolume(typeof draft.a1MasterVolume === 'number' ? draft.a1MasterVolume : 1);
+    setA2MasterVolume(typeof draft.a2MasterVolume === 'number' ? draft.a2MasterVolume : 0.6);
+    setAutoDuckA2(draft.autoDuckA2 !== false);
+    setMouthSynced(Boolean(draft.mouthSynced));
+    setProjectTitle(draft.title || 'Untitled Project');
+    setCurrentDraftId(draft.id);
+    projectIdRef.current = draft.cloudProjectId ?? null;
+    setPlayheadSec(0);
+    setActiveTrack((draft.v1Segments?.length ?? 0) > 0 ? 'video' : 'audio');
+    setDraftsOpen(false);
+    toast.success(`Opened "${draft.title}"`);
+  };
+
+  const handleRenameDraft = (draftId: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) {
+      setEditingDraftId(null);
+      setEditingDraftTitle('');
+      return;
+    }
+    const nextDrafts = renameCreateDraft(draftId, trimmed);
+    setDrafts(nextDrafts);
+    if (currentDraftId === draftId) setProjectTitle(trimmed);
+    setEditingDraftId(null);
+    setEditingDraftTitle('');
+    toast.success('Project renamed');
+  };
+
+  const handleDeleteDraft = (draftId: string) => {
+    const nextDrafts = deleteCreateDraft(draftId);
+    setDrafts(nextDrafts);
+    if (currentDraftId === draftId) {
+      setCurrentDraftId(null);
+    }
+    toast.success('Draft removed');
+  };
+
+  const handleNewProject = () => {
+    setPlaying(false);
+    setV1Segments([]);
+    setV2Segments([]);
+    setA1Segments([]);
+    setA2Segments([]);
+    setCaptions([]);
+    setBurnCaptions(false);
+    setMouthSynced(false);
+    setCurrentDraftId(null);
+    setProjectTitle('Untitled Project');
+    projectIdRef.current = null;
+    setPlayheadSec(0);
+    setDraftsOpen(false);
+  };
+
   const ensureProjectId = async (): Promise<string> => {
     if (projectIdRef.current) return projectIdRef.current;
-    const res = await wonderApi.createProject({ title: 'WONDER Timeline' });
+    const res = await wonderApi.createProject({
+      title: projectTitle.trim() || 'Untitled Project',
+    });
     projectIdRef.current = res.project.id;
     return res.project.id;
   };
@@ -3223,6 +3369,113 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 <span>Or load a sample project to test the curved editor</span>
               </button>
             </div>
+
+            {drafts.length > 0 && (
+              <div className="pt-4 border-t border-line text-left space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
+                    Saved Drafts ({drafts.length})
+                  </span>
+                </div>
+                <div className="space-y-2 max-h-[210px] overflow-y-auto no-scrollbar">
+                  {drafts.map((d) => {
+                    const isRenaming = editingDraftId === d.id;
+                    return (
+                      <div
+                        key={d.id}
+                        className="p-2.5 rounded-2xl border border-line hover:border-line-strong bg-white flex items-center justify-between gap-2.5 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => !isRenaming && handleOpenDraft(d)}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                        >
+                          <div className="w-11 h-9 rounded-xl overflow-hidden bg-canvas-recessed border border-line shrink-0 flex items-center justify-center">
+                            {d.thumbnailUrl ? (
+                              <img
+                                src={d.thumbnailUrl}
+                                alt=""
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <FilmStrip weight="bold" className="w-4 h-4 text-ink-muted" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            {isRenaming ? (
+                              <div
+                                className="flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="text"
+                                  value={editingDraftTitle}
+                                  onChange={(e) => setEditingDraftTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleRenameDraft(d.id, editingDraftTitle);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingDraftId(null);
+                                      setEditingDraftTitle('');
+                                    }
+                                  }}
+                                  maxLength={80}
+                                  autoFocus
+                                  aria-label="Rename draft"
+                                  className="w-full min-w-0 px-2 py-0.5 rounded-lg border border-ink text-xs font-semibold text-ink bg-white focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRenameDraft(d.id, editingDraftTitle)}
+                                  aria-label="Save name"
+                                  className="p-1 rounded-full bg-ink text-white shrink-0"
+                                >
+                                  <Check weight="bold" className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="text-xs font-semibold text-ink truncate">
+                                  {d.title}
+                                </div>
+                                <div className="font-mono text-[10px] text-ink-muted truncate">
+                                  {d.aspect} · {d.clipCount} {d.clipCount === 1 ? 'clip' : 'clips'} · {formatDraftSavedTime(d.updatedAt)}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </button>
+
+                        {!isRenaming && (
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDraftId(d.id);
+                                setEditingDraftTitle(d.title);
+                              }}
+                              aria-label={`Rename ${d.title}`}
+                              className="p-1.5 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <PencilSimple weight="bold" className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDraft(d.id)}
+                              aria-label={`Delete ${d.title}`}
+                              className="p-1.5 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                            >
+                              <Trash weight="bold" className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </motion.div>
       ) : playing ? (
@@ -3375,6 +3628,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               >
                 <Waveform weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Audio</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDraftsOpen(true)}
+                aria-label="Project name and saved drafts"
+                title={`Project: ${projectTitle} — Save or switch drafts`}
+                className="inline-flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+              >
+                <FolderSimple weight="bold" className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline max-w-[96px] truncate">
+                  {projectTitle === 'Untitled Project' ? 'Drafts' : projectTitle}
+                </span>
               </button>
 
               <button
@@ -5554,6 +5820,178 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   Upload a WAV/MP3 above or generate speech in Voice Studio to add vocal takes here.
                 </p>
               )}
+          </div>
+        </div>
+      </StudioModalSheet>
+
+      {/* PROJECT NAME & SAVED DRAFTS SHEET */}
+      <StudioModalSheet
+        open={draftsOpen}
+        onClose={() => setDraftsOpen(false)}
+        ariaLabel="Project drafts"
+        maxWidthClass="sm:max-w-md"
+        zIndexClass="z-40"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-ink">Project &amp; Drafts</h3>
+            <button
+              type="button"
+              onClick={() => setDraftsOpen(false)}
+              aria-label="Close drafts"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-canvas-recessed"
+            >
+              <X weight="bold" className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="create-project-title" className="block font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
+              Current Project Name
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="create-project-title"
+                type="text"
+                value={projectTitle}
+                onChange={(e) => setProjectTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveDraft();
+                  }
+                }}
+                maxLength={80}
+                placeholder="Name your project…"
+                className="flex-1 min-w-0 px-3.5 py-2 rounded-full border border-line-strong focus:border-ink bg-white text-xs sm:text-sm font-medium text-ink focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleSaveDraft()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors shrink-0"
+              >
+                <FloppyDisk weight="bold" className="w-3.5 h-3.5" />
+                <span>Save Draft</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-line space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-muted">
+                Saved Drafts ({drafts.length})
+              </span>
+              <button
+                type="button"
+                onClick={handleNewProject}
+                className="text-xs font-semibold text-ink hover:underline"
+              >
+                + New Blank Timeline
+              </button>
+            </div>
+
+            {drafts.length === 0 ? (
+              <p className="text-xs text-ink-secondary py-4 text-center">
+                No saved drafts yet. Name your project above and tap Save Draft to keep your timeline.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[42vh] overflow-y-auto no-scrollbar">
+                {drafts.map((d) => {
+                  const isCurrent = d.id === currentDraftId;
+                  const isRenaming = editingDraftId === d.id;
+                  return (
+                    <div
+                      key={d.id}
+                      className={`p-2.5 rounded-2xl border flex items-center justify-between gap-2.5 transition-colors ${
+                        isCurrent ? 'border-ink bg-canvas-recessed/50' : 'border-line bg-white'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => !isRenaming && handleOpenDraft(d)}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                      >
+                        <div className="w-11 h-9 rounded-xl overflow-hidden bg-canvas-recessed border border-line shrink-0 flex items-center justify-center">
+                          {d.thumbnailUrl ? (
+                            <img src={d.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <FilmStrip weight="bold" className="w-4 h-4 text-ink-muted" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          {isRenaming ? (
+                            <div
+                              className="flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="text"
+                                value={editingDraftTitle}
+                                onChange={(e) => setEditingDraftTitle(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleRenameDraft(d.id, editingDraftTitle);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingDraftId(null);
+                                    setEditingDraftTitle('');
+                                  }
+                                }}
+                                maxLength={80}
+                                autoFocus
+                                aria-label="Rename draft"
+                                className="w-full min-w-0 px-2 py-0.5 rounded-lg border border-ink text-xs font-semibold text-ink bg-white focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRenameDraft(d.id, editingDraftTitle)}
+                                aria-label="Save draft name"
+                                className="p-1 rounded-full bg-ink text-white shrink-0"
+                              >
+                                <Check weight="bold" className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="text-xs sm:text-sm font-semibold text-ink truncate">
+                                {d.title}
+                              </div>
+                              <div className="font-mono text-[10.5px] text-ink-muted truncate">
+                                {d.aspect} · {d.clipCount} {d.clipCount === 1 ? 'clip' : 'clips'} · {formatDraftSavedTime(d.updatedAt)}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </button>
+
+                      {!isRenaming && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDraftId(d.id);
+                              setEditingDraftTitle(d.title);
+                            }}
+                            aria-label={`Rename ${d.title}`}
+                            className="p-1.5 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                          >
+                            <PencilSimple weight="bold" className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDraft(d.id)}
+                            aria-label={`Delete ${d.title}`}
+                            className="p-1.5 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                          >
+                            <Trash weight="bold" className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </StudioModalSheet>

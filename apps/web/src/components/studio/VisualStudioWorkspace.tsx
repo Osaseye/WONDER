@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
 import { loadStudioPreferences } from '@/lib/studioSettings';
 import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia';
+import { formatHumanMediaName } from '@/lib/mediaLabels';
 import {
   submitVisualJob,
   type VisualTransferScope,
@@ -286,7 +287,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     if (!file) return;
     setHasCustomSource(true);
     setSourcePreview(URL.createObjectURL(file));
-    setSourceName(file.name);
+    setSourceName(formatHumanMediaName(file.name, 'Source Photo'));
     setSourceAssetId(null);
     setOutputFile(null);
     setOutputPreviewOpen(false);
@@ -311,7 +312,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
     setAngleUploads((prev) => ({
       ...prev,
-      [slotId]: { name: file.name, preview },
+      [slotId]: { name: formatHumanMediaName(file.name, 'Angle Photo'), preview },
     }));
     e.target.value = '';
 
@@ -319,7 +320,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       .then((asset) => {
         setAngleUploads((prev) => ({
           ...prev,
-          [slotId]: { name: file.name, preview, assetId: asset.id },
+          [slotId]: {
+            name: formatHumanMediaName(file.name, 'Angle Photo'),
+            preview,
+            assetId: asset.id,
+          },
         }));
         return asset.id;
       })
@@ -332,7 +337,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     if (!file) return;
     const objUrl = URL.createObjectURL(file);
     setVideoUrl(objUrl);
-    setVideoName(file.name);
+    setVideoName(formatHumanMediaName(file.name, 'Driving Video'));
     setDrivingAssetId(null);
     setOutputFile(null);
     setOutputPreviewOpen(false);
