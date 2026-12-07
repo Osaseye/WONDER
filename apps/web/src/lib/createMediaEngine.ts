@@ -466,6 +466,109 @@ export async function extractAudioWaveformAndDuration(
 }
 
 /**
+ * Decodes an uploaded video URL via Web Audio API to check whether it contains a real
+ * non-silent embedded audio track and returns its normalized waveform peaks + duration.
+ * Returns `{ hasAudio: false }` cleanly when a video is silent or undecodable.
+ */
+export async function probeVideoEmbeddedAudio(
+  srcUrl: string,
+  barCount = 64
+): Promise<{ hasAudio: boolean; durationSec: number; peaks: number[] }> {
+  const safeBarCount = Math.max(4, Math.min(512, Math.round(barCount || 64)));
+  if (!srcUrl || typeof window === 'undefined') {
+    return { hasAudio: false, durationSec: 0, peaks: [] };
+  }
+
+  const AudioCtx =
+    window.AudioContext ?? (window as unknown as WebkitWindow).webkitAudioContext;
+  if (!AudioCtx) {
+    return { hasAudio: false, durationSec: 0, peaks: [] };
+  }
+
+  const controller = new AbortController();
+  const fetchTimer = window.setTimeout(() => controller.abort(), AUDIO_FETCH_TIMEOUT_MS);
+  let audioCtx: AudioContext | null = null;
+
+  try {
+    const response = await fetch(srcUrl, { signal: controller.signal });
+    window.clearTimeout(fetchTimer);
+    if (!response.ok) return { hasAudio: false, durationSec: 0, peaks: [] };
+
+    const arrayBuffer = await response.arrayBuffer();
+    audioCtx = new AudioCtx();
+    const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+
+    const durationSec =
+      Number.isFinite(audioBuffer.duration) && audioBuffer.duration > 0.1
+        ? Number(audioBuffer.duration.toFixed(3))
+        : 0;
+    const totalSamples = audioBuffer.length;
+    if (durationSec <= 0 || totalSamples === 0) {
+      return { hasAudio: false, durationSec: 0, peaks: [] };
+    }
+
+    const channelCount = Math.max(1, Math.min(2, audioBuffer.numberOfChannels));
+    const channels: Float32Array[] = [];
+    for (let c = 0; c < channelCount; c += 1) {
+      channels.push(audioBuffer.getChannelData(c));
+    }
+
+    const rawEnergies = new Float64Array(safeBarCount);
+    let maxEnergy = 0;
+    for (let b = 0; b < safeBarCount; b += 1) {
+      const startSample = Math.floor((b * totalSamples) / safeBarCount);
+      const endSample = Math.max(
+        startSample + 1,
+        Math.floor(((b + 1) * totalSamples) / safeBarCount)
+      );
+      const stride = Math.max(1, Math.floor((endSample - startSample) / 512));
+      let sumSq = 0;
+      let peakAbs = 0;
+      let count = 0;
+      for (let idx = startSample; idx < endSample; idx += stride) {
+        let mono = 0;
+        for (let c = 0; c < channels.length; c += 1) {
+          mono += channels[c][idx] ?? 0;
+        }
+        mono /= channels.length;
+        const a = Math.abs(mono);
+        sumSq += mono * mono;
+        if (a > peakAbs) peakAbs = a;
+        count += 1;
+      }
+      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+      const energy = rms * 0.65 + peakAbs * 0.35;
+      rawEnergies[b] = energy;
+      if (energy > maxEnergy) maxEnergy = energy;
+    }
+
+    if (maxEnergy <= 1e-4) {
+      return { hasAudio: false, durationSec, peaks: [] };
+    }
+
+    const peaks: number[] = [];
+    for (let b = 0; b < safeBarCount; b += 1) {
+      const normalized = Math.min(1, Math.max(0, rawEnergies[b] / maxEnergy));
+      const perceptual = Math.pow(normalized, 0.78);
+      peaks.push(Math.min(96, Math.max(18, Math.round(18 + perceptual * (96 - 18)))));
+    }
+
+    return { hasAudio: true, durationSec, peaks };
+  } catch {
+    window.clearTimeout(fetchTimer);
+    return { hasAudio: false, durationSec: 0, peaks: [] };
+  } finally {
+    if (audioCtx && audioCtx.state !== 'closed') {
+      try {
+        await audioCtx.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
+/**
  * CapCut-style magnetic ripple helper that packs sequential segments back-to-back
  * with zero gaps (`timelineStartSec` accumulating `Math.max(0.5, seg.trimOut - seg.trimIn)`).
  */

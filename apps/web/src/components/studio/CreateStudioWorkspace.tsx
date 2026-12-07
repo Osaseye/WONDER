@@ -47,6 +47,7 @@ import {
   extractAudioWaveformAndDuration,
   extractVideoMetadataAndThumbnails,
   findActiveSegmentAtTime,
+  probeVideoEmbeddedAudio,
   StudioRealtimeAudioMixer,
 } from '@/lib/createMediaEngine';
 import type {
@@ -394,6 +395,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   });
   const [pipDragging, setPipDragging] = useState<boolean>(false);
   const [showSafeZones, setShowSafeZones] = useState<boolean>(false);
+  const [canvasFitMode, setCanvasFitMode] = useState<'fit' | 'fill'>('fit');
   const [transitionTargetSegId, setTransitionTargetSegId] = useState<string | null>(null);
   const monitorContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -1564,13 +1566,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     localObjectUrlsRef.current.push(blobUrl);
 
     const segId = `vseg-${idCounterRef.current++}`;
+    const extractedAudioSegId = `aseg-${idCounterRef.current++}`;
+    const cleanTitle = file.name.replace(/\.[^.]+$/, '');
     const targetMode: 'append' | 'stack' =
       activeTrack === 'video2' && v1Segments.length > 0 ? 'stack' : 'append';
+    const shouldAutoExtract = a1Segments.length === 0 && targetMode === 'append';
 
     addVideoSegment(
       {
         id: `upload-v-${idCounterRef.current++}`,
-        title: file.name.replace(/\.[^.]+$/, ''),
+        title: cleanTitle,
         scope: 'body',
         durationSec: 6,
         resolution: '1080p',
@@ -1582,6 +1587,37 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       segId
     );
     e.target.value = '';
+
+    // Automatically probe & extract embedded audio from the uploaded video onto A1 when A1 is empty
+    if (shouldAutoExtract) {
+      void probeVideoEmbeddedAudio(blobUrl, 64).then(({ hasAudio, durationSec, peaks }) => {
+        if (!hasAudio || peaks.length === 0) return;
+        const safeDur = Math.max(0.5, durationSec);
+        const extractedSeg: AudioSegmentSpec = {
+          segmentId: extractedAudioSegId,
+          title: `${cleanTitle} · Audio`,
+          color: CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length],
+          sourceUrl: blobUrl,
+          r2Key: null,
+          assetId: null,
+          sourceDurationSec: safeDur,
+          trimIn: 0,
+          trimOut: safeDur,
+          timelineStartSec: 0,
+          volume: 1,
+          muted: false,
+          duckUnderA1: false,
+          waveformPeaks: peaks,
+        };
+        setA1Segments((prev) =>
+          prev.length === 0 ? computeMagneticTrackLayout([extractedSeg]) : prev
+        );
+        setV1Muted(true);
+        toast.success('Extracted video audio to A1', {
+          description: 'Edit, fade, trim, or mute the audio ribbon independently.',
+        });
+      });
+    }
 
     const uploadPromise = uploadFileToR2(file, {
       kind: 'video',
@@ -1600,6 +1636,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           );
         setV1Segments(patchAsset);
         setV2Segments(patchAsset);
+        if (shouldAutoExtract) {
+          setA1Segments((prev) =>
+            prev.map((s) =>
+              s.segmentId === extractedAudioSegId
+                ? {
+                    ...s,
+                    assetId: asset.id,
+                    r2Key: asset.r2Key,
+                  }
+                : s
+            )
+          );
+        }
         toast.success('Video uploaded', {
           description: `${asset.name} is ready on your timeline.`,
         });
@@ -2239,7 +2288,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             src={v1VideoSrc}
             playsInline
             muted={!playing || v1Muted}
-            className="w-full h-full object-cover object-top"
+            className={
+              canvasFitMode === 'fit'
+                ? 'w-full h-full object-contain bg-black'
+                : 'w-full h-full object-cover object-center'
+            }
           />
         ) : (
           <img
@@ -2259,7 +2312,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 src={v2VideoSrc}
                 muted
                 playsInline
-                className="w-full h-full object-cover object-top"
+                className={
+                  canvasFitMode === 'fit'
+                    ? 'w-full h-full object-contain bg-black'
+                    : 'w-full h-full object-cover object-center'
+                }
               />
             ) : (
               <img
@@ -2634,6 +2691,23 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 className="px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border border-line-strong hover:border-ink bg-white text-ink whitespace-nowrap transition-colors"
               >
                 {resolution}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCanvasFitMode((m) => (m === 'fit' ? 'fill' : 'fit'))}
+                title={
+                  canvasFitMode === 'fit'
+                    ? 'Showing full frame (Fit). Click to center-crop (Fill).'
+                    : 'Center-cropped (Fill). Click to show full frame (Fit).'
+                }
+                className={`px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap transition-colors ${
+                  canvasFitMode === 'fill'
+                    ? 'bg-ink text-white border-ink'
+                    : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
+                }`}
+              >
+                {canvasFitMode === 'fit' ? 'Fit' : 'Fill'}
               </button>
 
               {aspect === '9:16' && (
