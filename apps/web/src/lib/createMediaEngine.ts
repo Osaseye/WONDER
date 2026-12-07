@@ -6,7 +6,8 @@ const VIDEO_EXTRACT_TIMEOUT_MS = 8000;
 const AUDIO_FETCH_TIMEOUT_MS = 8000;
 const DEFAULT_FALLBACK_DURATION_SEC = 6;
 const AUTO_DUCK_GAIN_RATIO = 0.22;
-const SEEK_DRIFT_TOLERANCE_SEC = 0.28;
+const SEEK_DRIFT_TOLERANCE_SEC = 0.85;
+const PAUSED_SEEK_TOLERANCE_SEC = 0.06;
 
 type WebkitWindow = Window & {
   webkitAudioContext?: typeof AudioContext;
@@ -852,7 +853,10 @@ export class StudioRealtimeAudioMixer {
       }
 
       const targetSourceSec = Math.max(0, activeMatch.sourceTimeSec);
-      if (Math.abs(audio.currentTime - targetSourceSec) > SEEK_DRIFT_TOLERANCE_SEC) {
+      const seekTolerance = audio.paused
+        ? PAUSED_SEEK_TOLERANCE_SEC
+        : SEEK_DRIFT_TOLERANCE_SEC;
+      if (Math.abs(audio.currentTime - targetSourceSec) > seekTolerance) {
         try {
           if (audio.readyState >= 1) {
             audio.currentTime = Math.min(

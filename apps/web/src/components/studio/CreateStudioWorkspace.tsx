@@ -30,6 +30,7 @@ import {
   PictureInPicture,
   Eye,
   CornersOut,
+  CornersIn,
   Camera,
   FolderSimple,
   FloppyDisk,
@@ -403,6 +404,56 @@ function buildSampleTimedCaptions(durationSec: number, scriptText?: string): Cap
   }));
 }
 
+function syncStudioVideoElement(
+  vid: HTMLVideoElement | null,
+  sourceUrl: string | null | undefined,
+  segmentId: string | null | undefined,
+  playbackRate: number | undefined,
+  sourceTimeSec: number,
+  shouldPlay: boolean,
+  forceMuted: boolean
+): void {
+  if (vid && sourceUrl) {
+    if (forceMuted) vid.muted = true;
+    const rate = clampPlaybackRate(playbackRate);
+    if (Math.abs(vid.playbackRate - rate) > 0.01) {
+      try {
+        vid.playbackRate = rate;
+      } catch {
+        // ignore unsupported playbackRate while loading
+      }
+    }
+    const targetSec = Math.max(0, sourceTimeSec);
+    const segKey = segmentId ?? '';
+    const segmentChanged = vid.dataset.syncedSegId !== segKey;
+    vid.dataset.syncedSegId = segKey;
+
+    if (shouldPlay) {
+      // Only seek on play start, segment switch, or genuine major drift (>0.9s) so H.264 decoding never stutters
+      const tolerance = vid.paused || segmentChanged ? 0.08 : 0.9;
+      if (!vid.seeking && Math.abs(vid.currentTime - targetSec) > tolerance) {
+        try {
+          vid.currentTime = targetSec;
+        } catch {
+          // ignore while metadata buffers
+        }
+      }
+      if (vid.paused) vid.play().catch(() => {});
+    } else {
+      if (!vid.paused) vid.pause();
+      if (Math.abs(vid.currentTime - targetSec) > 0.04) {
+        try {
+          vid.currentTime = targetSec;
+        } catch {
+          // ignore while metadata buffers
+        }
+      }
+    }
+  } else if (vid && !vid.paused) {
+    vid.pause();
+  }
+}
+
 export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   voiceRenders,
   visualRenders,
@@ -434,6 +485,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   // Real-time playhead clock (in seconds) & transport
   const [playheadSec, setPlayheadSec] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
+  const [expandedPreview, setExpandedPreview] = useState<boolean>(false);
 
   // Audio Mixer & Auto-Ducking state
   const [mixOpen, setMixOpen] = useState<boolean>(false);
@@ -899,21 +951,58 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     v2LayoutMode,
   ]);
 
-  // 1.0x Real-Time Playhead Clock
+  // Hardware-synced Real-Time Playhead Clock (throttled React commits so <video>/<audio> decode at full native FPS)
+  const activeV1MatchRef = useRef(activeV1Match);
+
+  useEffect(() => {
+    activeV1MatchRef.current = activeV1Match;
+  }, [activeV1Match]);
+
   useEffect(() => {
     if (!playing || totalDurationSec <= 0) return;
     let rafId = 0;
     let last = performance.now();
+    let lastCommit = 0;
     let curSec = clampedTimeSec;
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - last) * 0.001);
       last = now;
-      curSec = Math.min(totalDurationSec, curSec + dt);
-      setPlayheadSec(curSec);
+
+      const vid = videoElRef.current;
+      const match = activeV1MatchRef.current;
+      if (
+        vid &&
+        !vid.paused &&
+        !vid.seeking &&
+        vid.readyState >= 2 &&
+        match?.segment.sourceUrl
+      ) {
+        const rate = clampPlaybackRate(match.segment.playbackRate);
+        const segDur = Math.max(0.5, (match.segment.trimOut - match.segment.trimIn) / rate);
+        const hwSec = match.segment.timelineStartSec + (vid.currentTime - match.segment.trimIn) / rate;
+        if (
+          Number.isFinite(hwSec) &&
+          hwSec >= match.segment.timelineStartSec - 0.15 &&
+          hwSec <= match.segment.timelineStartSec + segDur + 0.15
+        ) {
+          curSec = Math.min(totalDurationSec, Math.max(curSec, hwSec));
+        } else {
+          curSec = Math.min(totalDurationSec, curSec + dt);
+        }
+      } else {
+        curSec = Math.min(totalDurationSec, curSec + dt);
+      }
+
       if (curSec >= totalDurationSec) {
+        setPlayheadSec(totalDurationSec);
         setPlaying(false);
         return;
+      }
+
+      if (now - lastCommit >= 55) {
+        lastCommit = now;
+        setPlayheadSec(curSec);
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -925,55 +1014,37 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
   // Synchronize V1 <video>, V2 <video>, Blur Backdrops, and StudioRealtimeAudioMixer (A1 + A2 + Auto-Ducking)
   useEffect(() => {
-    const syncVideoEl = (
-      vid: HTMLVideoElement | null,
-      match: { segment: VideoSegmentSpec; sourceTimeSec: number } | null,
-      shouldPlay: boolean,
-      forceMuted: boolean
-    ) => {
-      if (vid && match?.segment.sourceUrl) {
-        if (forceMuted) vid.muted = true;
-        const rate = clampPlaybackRate(match.segment.playbackRate);
-        if (Math.abs(vid.playbackRate - rate) > 0.01) {
-          try {
-            vid.playbackRate = rate;
-          } catch {
-            // ignore unsupported playbackRate while loading
-          }
-        }
-        const targetSec = Math.max(0, match.sourceTimeSec);
-        const tolerance = shouldPlay ? 0.28 : 0.04;
-        if (Math.abs(vid.currentTime - targetSec) > tolerance) {
-          try {
-            vid.currentTime = targetSec;
-          } catch {
-            // ignore while metadata buffers
-          }
-        }
-        if (shouldPlay) {
-          if (vid.paused) vid.play().catch(() => {});
-        } else if (!vid.paused) {
-          vid.pause();
-        }
-      } else if (vid && !vid.paused) {
-        vid.pause();
-      }
-    };
-
     const vid1 = videoElRef.current;
-    syncVideoEl(vid1, activeV1Match, playing && clampedTimeSec < v1EndSec, false);
-    syncVideoEl(
+    const v1Url = activeV1Match?.segment.sourceUrl ?? null;
+    const v1SegId = activeV1Match?.segment.segmentId ?? null;
+    const v1Rate = activeV1Match?.segment.playbackRate;
+    const v1SrcTime = activeV1Match?.sourceTimeSec ?? 0;
+    const shouldPlayV1 = playing && clampedTimeSec < v1EndSec;
+
+    syncStudioVideoElement(vid1, v1Url, v1SegId, v1Rate, v1SrcTime, shouldPlayV1, false);
+    syncStudioVideoElement(
       blurVideoElRef.current,
-      canvasFitMode === 'blur' ? activeV1Match : null,
-      playing && clampedTimeSec < v1EndSec,
+      canvasFitMode === 'blur' ? v1Url : null,
+      v1SegId,
+      v1Rate,
+      v1SrcTime,
+      shouldPlayV1,
       true
     );
 
     const vid2 = v2VideoElRef.current;
-    syncVideoEl(vid2, activeV2Match, playing, true);
-    syncVideoEl(
+    const v2Url = activeV2Match?.segment.sourceUrl ?? null;
+    const v2SegId = activeV2Match?.segment.segmentId ?? null;
+    const v2Rate = activeV2Match?.segment.playbackRate;
+    const v2SrcTime = activeV2Match?.sourceTimeSec ?? 0;
+
+    syncStudioVideoElement(vid2, v2Url, v2SegId, v2Rate, v2SrcTime, playing, true);
+    syncStudioVideoElement(
       v2BlurVideoElRef.current,
-      canvasFitMode === 'blur' ? activeV2Match : null,
+      canvasFitMode === 'blur' ? v2Url : null,
+      v2SegId,
+      v2Rate,
+      v2SrcTime,
       playing,
       true
     );
@@ -1004,6 +1075,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     autoDuckA2,
     v1MasterVolume,
     v1Muted,
+    expandedPreview,
   ]);
 
   const panelW = isMobile ? 86 : 94;
@@ -1729,6 +1801,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       }
 
       if (e.altKey) return;
+
+      if (e.key === 'Escape') {
+        setExpandedPreview(false);
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -3478,10 +3555,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             )}
           </div>
         </motion.div>
-      ) : playing ? (
-        /* FULL-STAGE CLEAN PLAYBACK MODE (Synchronized A1/A2/V1/V2 + Captions) */
+      ) : expandedPreview ? (
+        /* EXPANDED PREVIEW STAGE (Opened only when user clicks Expand button) */
         <motion.div
-          key="create-playing"
+          key="create-expanded-preview"
           initial={reduce ? false : { opacity: 0, scale: 0.985 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
@@ -3493,15 +3570,29 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             {renderMonitorContent()}
           </div>
 
-          {/* Minimal Floating Playback Bar */}
-          <div className="flex items-center gap-3 px-4 py-2 rounded-full bg-white border border-line-strong shadow-pill">
+          {/* Minimal Floating Preview Controls */}
+          <div className="flex items-center gap-2.5 sm:gap-3 px-3.5 sm:px-4 py-2 rounded-full bg-white border border-line-strong shadow-pill">
             <button
               type="button"
-              onClick={() => setPlaying(false)}
+              onClick={() => {
+                if (!playing && clampedTimeSec >= Math.max(0.2, totalDurationSec - 0.08)) {
+                  setPlayheadSec(0);
+                }
+                setPlaying((p) => !p);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
             >
-              <Pause weight="fill" className="w-3.5 h-3.5" />
-              <span>Pause &amp; Edit</span>
+              {playing ? (
+                <>
+                  <Pause weight="fill" className="w-3.5 h-3.5" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play weight="fill" className="w-3.5 h-3.5" />
+                  <span>Play</span>
+                </>
+              )}
             </button>
 
             <span className="font-mono text-xs font-semibold text-ink tabular-nums">
@@ -3514,6 +3605,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 <span>Synced</span>
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => setExpandedPreview(false)}
+              title="Back to timeline editor (Esc)"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-line-strong hover:border-ink bg-white text-xs font-semibold text-ink transition-colors"
+            >
+              <CornersIn weight="bold" className="w-3.5 h-3.5" />
+              <span>Editor</span>
+            </button>
           </div>
         </motion.div>
       ) : (
@@ -3758,6 +3859,21 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               } ${editingMonitorClass}`}
             >
               {renderMonitorContent()}
+
+              {/* Explicit Expand Preview Button (opens larger view only when clicked) */}
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpandedPreview(true);
+                }}
+                aria-label="Expand preview"
+                title="Open bigger preview"
+                className="absolute bottom-2 right-2 z-25 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-sm border border-white/20 flex items-center justify-center transition-colors tactile-press"
+              >
+                <CornersOut weight="bold" className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -3802,17 +3918,26 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (clampedTimeSec >= Math.max(0.2, totalDurationSec - 0.08)) {
+                  if (!playing && clampedTimeSec >= Math.max(0.2, totalDurationSec - 0.08)) {
                     setPlayheadSec(0);
                   }
-                  setPlaying(true);
+                  setPlaying((p) => !p);
                 }}
-                aria-label="Play synchronized preview (Spacebar)"
-                title="Play (Spacebar)"
+                aria-label={playing ? 'Pause preview (Spacebar)' : 'Play preview inline (Spacebar)'}
+                title={playing ? 'Pause (Spacebar)' : 'Play (Spacebar)'}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[10.5px] sm:text-[11px] font-semibold shrink-0 transition-colors tactile-press"
               >
-                <Play weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-                <span>Play</span>
+                {playing ? (
+                  <>
+                    <Pause weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                    <span>Pause</span>
+                  </>
+                ) : (
+                  <>
+                    <Play weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                    <span>Play</span>
+                  </>
+                )}
               </button>
 
               <div className="flex flex-wrap items-center gap-0.5 sm:gap-1">
