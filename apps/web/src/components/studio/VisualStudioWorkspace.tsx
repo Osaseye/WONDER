@@ -358,7 +358,15 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     drivingUploadPromiseRef.current = p;
   };
 
+  const canGenerate = hasCustomSource && Boolean(videoUrl) && !rendering;
+
   const handleGenerateVideo = async () => {
+    if (!hasCustomSource || !videoUrl) {
+      toast('Upload both assets first', {
+        description: 'Add a source photo and a driving video before generating.',
+      });
+      return;
+    }
     setControlsOpen(false);
 
     if (onStartBackgroundVisual) {
@@ -1022,9 +1030,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         <button
           type="button"
           data-wonder-target="visual-render-btn"
-          disabled={rendering}
+          disabled={!canGenerate}
+          title={
+            !hasCustomSource || !videoUrl
+              ? 'Upload both a source photo and a driving video to generate'
+              : undefined
+          }
           onClick={handleGenerateVideo}
-          className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
+          className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
         >
           <Sparkle weight="fill" className="w-4 h-4" />
           <span>
@@ -1032,7 +1045,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               ? scope === 'body'
                 ? 'Transferring body...'
                 : 'Transferring face...'
-              : `Generate Video · ${visualCost} tokens`}
+              : !hasCustomSource || !videoUrl
+                ? 'Upload Photo & Video'
+                : `Generate Video · ${visualCost} tokens`}
           </span>
         </button>
       </div>

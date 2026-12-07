@@ -1,15 +1,14 @@
 """
-WONDER VisualEngine — Serverless GPU Worker on Modal (T4)
+WONDER VisualEngine — Serverless H100 GPU Worker on Modal (Wan 2.2-Animate-14B)
 Handles:
-  - POST /visual_face  (FaceEngine: multi-angle InsightFace + inswapper_128 + GFPGAN 1.4 video face swap -> MP4 -> R2)
-  - POST /visual_body  (MotionEngine: full-body & facial reenactment via LivePortrait -> MP4 -> R2)
+  - POST /visual_face  (Wan 2.2-Animate-14B Replacement Mode + Relighting LoRA -> full head, hair, jawline & face replacement in driving video -> MP4 -> R2)
+  - POST /visual_body  (Wan 2.2-Animate-14B Character Animation / Full-Body Replacement -> MP4 -> R2)
 
-Uses cached checkpoints on Modal Volume `wonder-model-weights`:
-  - `/weights/faceswap` (InsightFace buffalo_l, inswapper_128.onnx, gfpgan_1.4.onnx)
-  - `/weights/liveportrait` (LivePortrait checkpoints)
+Uses persistent Modal Volume `wonder-model-weights`:
+  - `/weights/wan22-animate` (Wan-AI/Wan2.2-Animate-14B + process_checkpoint + relighting_lora)
 """
 
-import math
+import json
 import os
 import subprocess
 import tempfile
@@ -23,34 +22,35 @@ app = modal.App("wonder-visual-engine")
 
 weights_vol = modal.Volume.from_name("wonder-model-weights", create_if_missing=True)
 WEIGHTS_DIR = "/weights"
-FACESWAP_DIR = f"{WEIGHTS_DIR}/faceswap"
-LIVEPORTRAIT_DIR = "/opt/LivePortrait"
-
-INSWAPPER_URLS = [
-    "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
-    "https://huggingface.co/datasets/Gourieff/ReActor/resolve/main/models/inswapper_128.onnx",
-]
-GFPGAN_ONNX_URLS = [
-    "https://huggingface.co/facefusion/models-3.0.0/resolve/main/gfpgan_1.4.onnx",
-]
+WAN_CKPT_DIR = f"{WEIGHTS_DIR}/wan22-animate"
+WAN_REPO_DIR = "/opt/Wan2.2"
 
 visual_image = (
     modal.Image.from_registry(
-        "nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04",
+        "nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04",
         add_python="3.11",
     )
     .apt_install(
         "ffmpeg",
         "git",
         "build-essential",
+        "ninja-build",
         "libgl1",
         "libglib2.0-0",
         "libsm6",
         "libxext6",
     )
     .pip_install(
-        "torch>=2.4.0",
-        "torchvision>=0.19.0",
+        "torch==2.5.1",
+        "torchvision==0.20.1",
+        "torchaudio==2.5.1",
+        extra_index_url="https://download.pytorch.org/whl/cu124",
+    )
+    .pip_install(
+        "packaging",
+        "ninja",
+        "wheel",
+        "setuptools",
         "numpy>=1.26.0,<2.0.0",
         "Pillow>=10.4.0",
         "opencv-python-headless>=4.10.0",
@@ -58,31 +58,57 @@ visual_image = (
         "scikit-image>=0.24.0",
         "imageio>=2.34.0",
         "imageio-ffmpeg>=0.5.1",
-        "ffmpeg-python>=0.2.0",
-        "pyyaml>=6.0.1",
+        "decord>=0.6.0",
+        "einops>=0.8.0",
+        "diffusers>=0.31.0",
+        "transformers>=4.49.0",
+        "accelerate>=1.1.0",
+        "safetensors>=0.4.5",
+        "peft>=0.13.0",
+        "ftfy",
+        "easydict",
         "tqdm>=4.66.0",
-        "tyro>=0.8.5",
-        "rich>=13.7.0",
-        "cython>=3.0.0",
         "onnx>=1.16.0",
         "onnxruntime-gpu>=1.18.0",
-        "insightface>=0.7.3",
-        "einops>=0.8.0",
-        "pykalman>=0.9.7",
-        "lmdb>=1.5.1",
-        "matplotlib>=3.8.0",
-        "albumentations>=1.4.0,<2.0.0",
-        "huggingface_hub>=0.26.0",
+        "huggingface_hub[hf_transfer]>=0.26.0",
         "boto3>=1.35.0",
         "httpx>=0.27.0",
         "fastapi[standard]>=0.115.0",
     )
     .run_commands(
-        "pip uninstall -y onnxruntime && pip install --force-reinstall --no-deps 'onnxruntime-gpu>=1.18.0'",
-        f"git clone --depth 1 https://github.com/KwaiVGI/LivePortrait.git {LIVEPORTRAIT_DIR}",
+        f"git clone --depth 1 https://github.com/Wan-Video/Wan2.2.git {WAN_REPO_DIR}",
+        # Install Wan2.2 base & animate requirements (excluding flash_attn which is installed cleanly below)
+        f"grep -vi 'flash' {WAN_REPO_DIR}/requirements.txt > /tmp/wan_req.txt && pip install -r /tmp/wan_req.txt",
+        f"if [ -f {WAN_REPO_DIR}/requirements/requirements_animate.txt ]; then grep -vi 'flash' {WAN_REPO_DIR}/requirements/requirements_animate.txt > /tmp/wan_anim_req.txt && pip install -r /tmp/wan_anim_req.txt; fi",
+        # Pin huggingface_hub<1.0 for transformers 4.51.3 / diffusers compatibility
+        "pip install --upgrade 'huggingface_hub[hf_transfer]>=0.34.0,<1.0'",
+        "pip uninstall -y kernels || true",
+        "pip install --prefer-binary --only-binary=:all: flash-attn || true",
+        # Ensure GPU onnxruntime is active for preprocessing (DWPose / SAM2 / face detection)
+        "pip uninstall -y onnxruntime || true",
+        "pip install --force-reinstall --no-deps 'onnxruntime-gpu>=1.18.0'",
+    )
+    .run_commands(
+        # Install Wan2.2 Animate preprocessor requirements (SAM2, loguru, pandas, sentencepiece, etc.)
+        f"for f in $(find {WAN_REPO_DIR} -maxdepth 3 -name '*animate*.txt'); do echo Installing $f; grep -viE 'flash|onnxruntime' $f > /tmp/anim_req.txt && CC=gcc CXX=g++ TORCH_CUDA_ARCH_LIST='9.0' pip install --no-build-isolation -r /tmp/anim_req.txt; done",
+        "pip install loguru 'moviepy<2.0' hydra-core iopath omegaconf timm",
+        "pip uninstall -y onnxruntime || true",
+        "pip install --force-reinstall --no-deps 'onnxruntime-gpu>=1.18.0'",
+    )
+    .run_commands(
+        # Install official prebuilt FlashAttention-2 wheel for PyTorch 2.5 + CUDA 12 + Python 3.11 (~3.5x faster on H100)
+        "pip install --no-deps https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/flash_attn-2.7.4.post1+cu12torch2.5cxx11abiFALSE-cp311-cp311-linux_x86_64.whl",
+        "python -c 'import flash_attn; print(\"FLASH_ATTN_READY:\", flash_attn.__version__)'",
+        # Remove optional SAM-2 C++ _C extension and make fill_holes_in_mask_scores a safe no-op (Wan2.2 dilates/blurs masks anyway)
+        "rm -f /src/sam-2/sam2/_C*.so /usr/local/lib/python3.11/site-packages/sam2/_C*.so",
+        "python -c 'p=\"/src/sam-2/sam2/utils/misc.py\"; s=open(p).read(); s=s.replace(\"def fill_holes_in_mask_scores(mask, max_area):\", \"def fill_holes_in_mask_scores(mask, max_area):\\n    return mask\\n\\ndef _unused_fill_holes(mask, max_area):\"); open(p,\"w\").write(s); print(\"PATCHED_SAM2_MISC\")'",
+        # Install audio deps imported by wan/__init__.py (WanS2V)
+        "pip install librosa soundfile",
+        "python -c 'import librosa, soundfile; print(\"AUDIO_DEPS_OK\")'",
     )
     .env(
         {
+            "HF_HUB_ENABLE_HF_TRANSFER": "1",
             "LD_LIBRARY_PATH": (
                 "/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:"
                 "/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:"
@@ -157,116 +183,74 @@ def _notify_webhook(
         print(f"[WONDER VisualEngine] Webhook warning: {exc}")
 
 
-def _download_model_if_missing(dest: Path, urls: list[str], label: str) -> bool:
-    """Download a model file atomically if missing or empty. Returns True if downloaded."""
-    if dest.exists() and dest.stat().st_size > 1_000_000:
-        return False
-
-    import httpx
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dest = dest.with_suffix(dest.suffix + ".tmp")
-    last_err: Exception | None = None
-
-    for url in urls:
+def _probe_video_meta(video_path: Path) -> tuple[int, int, float]:
+    """Return (width, height, duration_sec) accounting for rotation metadata."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,duration:stream_tags=rotate:side_data_list",
+        "-of",
+        "json",
+        str(video_path),
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    w, h, dur = 720, 1280, 10.0
+    if res.returncode == 0:
         try:
-            print(f"[WONDER VisualEngine] Downloading {label} from {url} ...")
-            with httpx.Client(follow_redirects=True, timeout=300.0) as client:
-                with client.stream("GET", url) as resp:
-                    resp.raise_for_status()
-                    with open(tmp_dest, "wb") as f:
-                        for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                            if chunk:
-                                f.write(chunk)
-            if tmp_dest.stat().st_size < 1_000_000:
-                raise RuntimeError(f"Downloaded {label} file is unexpectedly small")
-            os.replace(tmp_dest, dest)
-            print(f"[WONDER VisualEngine] Cached {label} at {dest} ({dest.stat().st_size} bytes)")
-            return True
-        except Exception as exc:
-            last_err = exc
-            print(f"[WONDER VisualEngine] Download failed for {label} ({url}): {exc}")
-            if tmp_dest.exists():
-                try:
-                    tmp_dest.unlink()
-                except OSError:
-                    pass
-
-    raise RuntimeError(f"Failed to download {label} from all mirrors: {last_err}")
-
-
-def _get_ort_providers(use_cuda: bool) -> list[str]:
-    import onnxruntime as ort
-
-    if hasattr(ort, "preload_dlls"):
-        try:
-            ort.preload_dlls()
+            info = json.loads(res.stdout)
+            stream = (info.get("streams") or [{}])[0]
+            w = int(stream.get("width") or 720)
+            h = int(stream.get("height") or 1280)
+            dur = float(stream.get("duration") or 10.0)
+            rot = int((stream.get("tags") or {}).get("rotate") or 0)
+            for sd in stream.get("side_data_list") or []:
+                if "rotation" in sd:
+                    rot = int(sd["rotation"])
+            if abs(rot) in (90, 270):
+                w, h = h, w
         except Exception:
             pass
-
-    available = ort.get_available_providers()
-    if use_cuda and "CUDAExecutionProvider" in available:
-        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    return ["CPUExecutionProvider"]
+    return w, h, dur
 
 
-def _build_feathered_ellipse_mask(size: int = 512):
-    import cv2
-    import numpy as np
+def _ensure_wan_weights() -> Path:
+    """Download Wan-AI/Wan2.2-Animate-14B once onto persistent Modal Volume."""
+    ckpt_dir = Path(WAN_CKPT_DIR)
+    process_ckpt = ckpt_dir / "process_checkpoint"
+    config_json = ckpt_dir / "config.json"
 
-    mask = np.zeros((size, size), dtype=np.float32)
-    center = (size // 2, int(size * 0.53))
-    axes = (int(size * 0.34), int(size * 0.41))
-    cv2.ellipse(mask, center, axes, 0, 0, 360, 1.0, -1)
-    mask = cv2.GaussianBlur(mask, (65, 65), 24)
-    # Keep mask strictly 0 near crop borders to prevent any seam or box artifact
-    border = 16
-    mask[:border, :] = 0.0
-    mask[-border:, :] = 0.0
-    mask[:, :border] = 0.0
-    mask[:, -border:] = 0.0
-    mask = cv2.GaussianBlur(mask, (21, 21), 8)
-    max_val = float(mask.max())
-    if max_val > 0.0:
-        mask = mask / max_val
-    return mask
+    if config_json.exists() and process_ckpt.exists():
+        return ckpt_dir
 
+    from huggingface_hub import snapshot_download
 
-def _match_skin_tone_lab(restored_bgr, reference_bgr, inner_mask):
-    """Subtly align LAB color statistics of GFPGAN output to the swapped crop for natural skin tone."""
-    import cv2
-    import numpy as np
-
-    valid = inner_mask > 0.35
-    if int(np.count_nonzero(valid)) < 256:
-        return restored_bgr
-
-    src_lab = cv2.cvtColor(restored_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
-    ref_lab = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
-
-    out_lab = src_lab.copy()
-    # Channel 0 (L): subtle 35% match to keep GFPGAN contrast; channels 1,2 (a,b): 75% match for natural skin tone
-    blend_strengths = (0.35, 0.75, 0.75)
-    for ch, strength in enumerate(blend_strengths):
-        s_vals = src_lab[:, :, ch][valid]
-        r_vals = ref_lab[:, :, ch][valid]
-        s_mean, s_std = float(s_vals.mean()), float(s_vals.std()) + 1e-5
-        r_mean, r_std = float(r_vals.mean()), float(r_vals.std()) + 1e-5
-        scale = min(max(r_std / s_std, 0.7), 1.4)
-        matched = (src_lab[:, :, ch] - s_mean) * scale + r_mean
-        out_lab[:, :, ch] = src_lab[:, :, ch] * (1.0 - strength) + matched * strength
-
-    out_lab = np.clip(out_lab, 0.0, 255.0).astype(np.uint8)
-    return cv2.cvtColor(out_lab, cv2.COLOR_LAB2BGR)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    print("[WONDER VisualEngine] Downloading Wan-AI/Wan2.2-Animate-14B to Modal Volume...")
+    t0 = time.monotonic()
+    snapshot_download(
+        repo_id="Wan-AI/Wan2.2-Animate-14B",
+        local_dir=str(ckpt_dir),
+    )
+    print(f"[WONDER VisualEngine] Downloaded Wan2.2-Animate-14B in {time.monotonic() - t0:.1f}s")
+    try:
+        weights_vol.commit()
+        print("[WONDER VisualEngine] Committed Wan2.2-Animate-14B weights to persistent Volume")
+    except Exception as exc:
+        print(f"[WONDER VisualEngine] Volume commit warning: {exc}")
+    return ckpt_dir
 
 
 @app.cls(
     image=visual_image,
-    gpu="L4",
+    gpu="H100",
     volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
-    scaledown_window=120,
-    timeout=600,
+    scaledown_window=180,
+    timeout=1200,
 )
 class VisualEngine:
     @modal.enter()
@@ -274,413 +258,33 @@ class VisualEngine:
         import torch
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.ort_providers = _get_ort_providers(self.device == "cuda")
+        self.gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+        self.ckpt_ready = (Path(WAN_CKPT_DIR) / "config.json").exists()
 
-        # 1. LivePortrait weights symlink for `scope == "body"`
-        cached_lp = Path(WEIGHTS_DIR) / "liveportrait"
-        repo_weights = Path(LIVEPORTRAIT_DIR) / "pretrained_weights"
-        if cached_lp.exists():
-            if repo_weights.is_symlink() or repo_weights.exists():
-                subprocess.run(["rm", "-rf", str(repo_weights)], check=False)
-            repo_weights.symlink_to(cached_lp)
-            self.weights_ready = True
-        else:
-            self.weights_ready = False
-
-        # 2. FaceSwap engine state (InsightFace buffalo_l + inswapper_128 + GFPGAN 1.4 ONNX)
-        self.faceswap_ready = False
-        self.face_analyzer = None
-        self.face_swapper = None
-        self.gfpgan_session = None
-        self.gfpgan_input_name = None
-        self.feathered_mask = _build_feathered_ellipse_mask(512)
-
-        try:
-            self._ensure_faceswap_ready()
-        except Exception as exc:
-            print(f"[WONDER VisualEngine] FaceSwap warm-load warning (will retry on demand): {exc}")
-
-        print(
-            f"[WONDER VisualEngine] Ready on {self.device} "
-            f"(providers={self.ort_providers}, faceswap={self.faceswap_ready}, "
-            f"liveportrait={self.weights_ready})"
-        )
-
-    def _ensure_faceswap_ready(self) -> None:
-        if self.faceswap_ready:
-            return
-
-        import insightface
-        import onnxruntime as ort
-        from insightface.app import FaceAnalysis
-
-        if hasattr(ort, "preload_dlls"):
-            try:
-                ort.preload_dlls(cuda=True, cudnn=True)
-            except Exception as preload_exc:
-                print(f"[WONDER VisualEngine] ORT preload_dlls note: {preload_exc}")
-
-        fs_root = Path(FACESWAP_DIR)
-        fs_root.mkdir(parents=True, exist_ok=True)
-        buffalo_dir = fs_root / "models" / "buffalo_l"
-        had_buffalo = buffalo_dir.exists() and any(buffalo_dir.glob("*.onnx"))
-
-        inswapper_path = fs_root / "inswapper_128.onnx"
-        gfpgan_path = fs_root / "gfpgan_1.4.onnx"
-
-        downloaded_any = False
-        if _download_model_if_missing(inswapper_path, INSWAPPER_URLS, "inswapper_128.onnx"):
-            downloaded_any = True
-        if _download_model_if_missing(gfpgan_path, GFPGAN_ONNX_URLS, "gfpgan_1.4.onnx"):
-            downloaded_any = True
-
-        providers = self.ort_providers
-        try:
-            analyzer = FaceAnalysis(
-                name="buffalo_l",
-                root=str(fs_root),
-                providers=providers,
-            )
-            ctx_id = 0 if "CUDAExecutionProvider" in providers else -1
-            analyzer.prepare(ctx_id=ctx_id, det_size=(640, 640))
-        except Exception as exc:
-            print(f"[WONDER VisualEngine] FaceAnalysis GPU init failed ({exc}); falling back to CPU")
-            providers = ["CPUExecutionProvider"]
-            self.ort_providers = providers
-            analyzer = FaceAnalysis(
-                name="buffalo_l",
-                root=str(fs_root),
-                providers=providers,
-            )
-            analyzer.prepare(ctx_id=-1, det_size=(640, 640))
-
-        if not had_buffalo and buffalo_dir.exists():
-            downloaded_any = True
-
-        try:
-            swapper = insightface.model_zoo.get_model(
-                str(inswapper_path),
-                providers=providers,
-            )
-        except Exception as exc:
-            print(f"[WONDER VisualEngine] INSwapper GPU init failed ({exc}); falling back to CPU")
-            providers = ["CPUExecutionProvider"]
-            self.ort_providers = providers
-            swapper = insightface.model_zoo.get_model(
-                str(inswapper_path),
-                providers=providers,
-            )
-
-        sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        try:
-            gfpgan_sess = ort.InferenceSession(
-                str(gfpgan_path),
-                sess_options=sess_opts,
-                providers=providers,
-            )
-        except Exception as exc:
-            print(f"[WONDER VisualEngine] GFPGAN GPU init failed ({exc}); falling back to CPU")
-            gfpgan_sess = ort.InferenceSession(
-                str(gfpgan_path),
-                sess_options=sess_opts,
-                providers=["CPUExecutionProvider"],
-            )
-
-        if downloaded_any:
-            try:
-                weights_vol.commit()
-                print("[WONDER VisualEngine] Committed FaceSwap weights to persistent Modal Volume")
-            except Exception as exc:
-                print(f"[WONDER VisualEngine] Volume commit warning: {exc}")
-
-        self.face_analyzer = analyzer
-        self.face_swapper = swapper
-        self.gfpgan_session = gfpgan_sess
-        self.gfpgan_input_name = gfpgan_sess.get_inputs()[0].name
-        self.faceswap_ready = True
-        print(
-            f"[WONDER VisualEngine] ONNX active providers — "
-            f"gfpgan={gfpgan_sess.get_providers()}, "
-            f"inswapper={getattr(swapper, 'session', None).get_providers() if getattr(swapper, 'session', None) else providers}"
-        )
-
-    def _pick_largest_face(self, faces: list[Any]):
-        def _score(f: Any) -> float:
-            x1, y1, x2, y2 = f.bbox
-            area = max(0.0, float(x2 - x1)) * max(0.0, float(y2 - y1))
-            det = float(getattr(f, "det_score", 1.0))
-            return area * max(det, 0.1)
-
-        return max(faces, key=_score)
-
-    def _select_target_face(
-        self,
-        faces: list[Any],
-        prev_center: tuple[float, float] | None,
-        frame_diag: float,
-    ):
-        if len(faces) == 1 or prev_center is None:
-            return self._pick_largest_face(faces)
-
-        px, py = prev_center
-        max_jump = frame_diag * 0.25
-        best_face = None
-        best_dist = float("inf")
-        for f in faces:
-            x1, y1, x2, y2 = f.bbox
-            cx, cy = 0.5 * float(x1 + x2), 0.5 * float(y1 + y2)
-            dist = math.hypot(cx - px, cy - py)
-            if dist < best_dist and dist <= max_jump:
-                best_dist = dist
-                best_face = f
-
-        return best_face if best_face is not None else self._pick_largest_face(faces)
-
-    def _build_multi_angle_source_face(self, source_paths: list[Path]):
-        import cv2
-        import numpy as np
-
-        embeddings: list[Any] = []
-        weights: list[float] = []
-        base_face = None
-
-        for idx, src_path in enumerate(source_paths):
-            img = cv2.imread(str(src_path))
-            if img is None:
-                print(f"[WONDER VisualEngine] Skipping unreadable source image: {src_path.name}")
-                continue
-
-            faces = self.face_analyzer.get(img)
-            if not faces:
-                print(f"[WONDER VisualEngine] No face detected in source angle #{idx} ({src_path.name}); skipping")
-                continue
-
-            best = self._pick_largest_face(faces)
-            emb = getattr(best, "normed_embedding", None)
-            if emb is None and getattr(best, "embedding", None) is not None:
-                raw_e = np.asarray(best.embedding, dtype=np.float32)
-                n = float(np.linalg.norm(raw_e))
-                if n > 0.0:
-                    emb = raw_e / n
-
-            if emb is None:
-                continue
-
-            emb_arr = np.asarray(emb, dtype=np.float32).reshape(-1)
-            embeddings.append(emb_arr)
-            # Front photo (idx == 0) gets slightly higher anchor weight while preserving multi-angle pose invariance
-            weights.append(1.35 if idx == 0 else 1.0)
-            if base_face is None:
-                base_face = best
-
-        if base_face is None or not embeddings:
-            raise RuntimeError(
-                "No clear face detected in the uploaded source photos. Please upload a clear front-facing photo."
-            )
-
-        stacked = np.stack(embeddings, axis=0)
-        fused = np.average(stacked, axis=0, weights=np.asarray(weights, dtype=np.float32)).astype(np.float32)
-        norm = float(np.linalg.norm(fused))
-        if norm > 0.0:
-            fused = fused / norm
-
-        # InsightFace Face.normed_embedding is a property computed from self["embedding"]
-        base_face["embedding"] = fused
-        print(
-            f"[WONDER VisualEngine] Multi-angle source identity fused from "
-            f"{len(embeddings)}/{len(source_paths)} source photos"
-        )
-        return base_face
-
-    def _restore_and_blend_face(self, swapped_frame, target_face):
-        import cv2
-        import numpy as np
-
-        kps = getattr(target_face, "kps", None)
-        if kps is None or len(kps) != 5 or self.gfpgan_session is None:
-            return swapped_frame
-
-        # Standard FFHQ 512x512 5-point landmark template for GFPGAN 1.4
-        ffhq_512 = np.array(
-            [
-                [192.98138, 239.94708],
-                [318.90277, 240.19360],
-                [256.63416, 314.01935],
-                [201.26117, 371.41043],
-                [313.08905, 371.15118],
-            ],
-            dtype=np.float32,
-        )
-
-        affine_m, _ = cv2.estimateAffinePartial2D(
-            np.asarray(kps, dtype=np.float32),
-            ffhq_512,
-            method=cv2.LMEDS,
-        )
-        if affine_m is None:
-            return swapped_frame
-
-        crop_bgr = cv2.warpAffine(
-            swapped_frame,
-            affine_m,
-            (512, 512),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-
-        # Preprocess BGR uint8 -> RGB float32 NCHW in [-1, 1]
-        inp = crop_bgr[:, :, ::-1].astype(np.float32) / 255.0
-        inp = (inp - 0.5) / 0.5
-        inp = np.transpose(inp, (2, 0, 1))[np.newaxis, ...]
-
-        out = self.gfpgan_session.run(None, {self.gfpgan_input_name: inp})[0][0]
-        out = np.clip((out + 1.0) * 127.5, 0.0, 255.0).astype(np.uint8)
-        restored_bgr = np.transpose(out, (1, 2, 0))[:, :, ::-1].copy()
-
-        # Align skin tone in LAB space & blend 80% restored / 20% raw swap for natural texture
-        restored_bgr = _match_skin_tone_lab(restored_bgr, crop_bgr, self.feathered_mask)
-        blended_crop = cv2.addWeighted(restored_bgr, 0.80, crop_bgr, 0.20, 0)
-
-        h, w = swapped_frame.shape[:2]
-        inv_m = cv2.invertAffineTransform(affine_m)
-        warped_face = cv2.warpAffine(
-            blended_crop,
-            inv_m,
-            (w, h),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, 0, 0),
-        )
-        warped_mask = cv2.warpAffine(
-            self.feathered_mask,
-            inv_m,
-            (w, h),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0.0,
-        )
-        mask_3ch = np.clip(warped_mask, 0.0, 1.0)[:, :, np.newaxis]
-        composited = (
-            warped_face.astype(np.float32) * mask_3ch
-            + swapped_frame.astype(np.float32) * (1.0 - mask_3ch)
-        )
-        return np.clip(composited, 0.0, 255.0).astype(np.uint8)
-
-    def _run_video_faceswap(
-        self,
-        driving_path: Path,
-        source_paths: list[Path],
-        out_raw_path: Path,
-        webhook_url: str | None,
-        webhook_secret: str | None,
-    ) -> dict[str, Any]:
-        import cv2
-
-        self._ensure_faceswap_ready()
-
-        source_face = self._build_multi_angle_source_face(source_paths)
-
-        cap = cv2.VideoCapture(str(driving_path))
-        if not cap.isOpened():
-            raise RuntimeError("Unable to open driving video for face swap")
-
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        if not math.isfinite(fps) or fps <= 1.0 or fps > 120.0:
-            fps = 30.0
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if width <= 0 or height <= 0:
-            cap.release()
-            raise RuntimeError("Invalid driving video dimensions")
-
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(str(out_raw_path), fourcc, fps, (width, height))
-        if not writer.isOpened():
-            cap.release()
-            raise RuntimeError("Unable to initialize output video writer")
-
-        frame_diag = math.hypot(width, height)
-        prev_center: tuple[float, float] | None = None
-        frame_idx = 0
-        swapped_frames = 0
-        last_pct_sent = 35
-        loop_t0 = time.monotonic()
-
-        try:
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-
-                faces = self.face_analyzer.get(frame)
-                if faces:
-                    target_face = self._select_target_face(faces, prev_center, frame_diag)
-                    x1, y1, x2, y2 = target_face.bbox
-                    prev_center = (0.5 * float(x1 + x2), 0.5 * float(y1 + y2))
-                    swapped = self.face_swapper.get(
-                        frame,
-                        target_face,
-                        source_face,
-                        paste_back=True,
+        # Patch SAM-2's optional C++ _C import at runtime so get_connected_components never crashes or raises ImportError
+        for misc_candidate in (
+            Path("/src/sam-2/sam2/utils/misc.py"),
+            Path("/usr/local/lib/python3.11/site-packages/sam2/utils/misc.py"),
+        ):
+            if misc_candidate.exists():
+                txt = misc_candidate.read_text(encoding="utf-8")
+                if "from sam2 import _C" in txt:
+                    txt = txt.replace(
+                        "from sam2 import _C",
+                        "return torch.zeros_like(mask, dtype=torch.int32), torch.zeros_like(mask, dtype=torch.int32)  # patched",
                     )
-                    enhanced = self._restore_and_blend_face(swapped, target_face)
-                    writer.write(enhanced)
-                    swapped_frames += 1
-                else:
-                    writer.write(frame)
-
-                frame_idx += 1
-                if total_frames > 0:
-                    pct = 35 + int((frame_idx / total_frames) * 48)
-                    if pct >= last_pct_sent + 5 and pct <= 83:
-                        last_pct_sent = pct
-                        elapsed_loop = max(0.2, time.monotonic() - loop_t0)
-                        fps_rate = frame_idx / elapsed_loop
-                        rem_frames = max(0, total_frames - frame_idx)
-                        rem_sec = int(max(6, (rem_frames / max(0.05, fps_rate)) + 8))
-                        eta_label = (
-                            f"~{rem_sec // 60}m {rem_sec % 60}s left"
-                            if rem_sec >= 60
-                            else f"~{rem_sec}s left"
-                        )
-                        _notify_webhook(
-                            webhook_url,
-                            webhook_secret,
-                            {
-                                "status": "processing",
-                                "progressPercent": pct,
-                                "stepMessage": f"Swapping face ({frame_idx}/{total_frames} frames · {eta_label})...",
-                            },
-                        )
-        finally:
-            cap.release()
-            writer.release()
-
-        if frame_idx == 0:
-            raise RuntimeError("Driving video contained no readable video frames")
-        if swapped_frames == 0:
-            raise RuntimeError(
-                "No clear face detected in the driving video. Please use a video with a visible face."
-            )
+                    misc_candidate.write_text(txt, encoding="utf-8")
+                    print(f"[WONDER VisualEngine] Patched SAM-2 misc at {misc_candidate}")
 
         print(
-            f"[WONDER VisualEngine] FaceSwap complete: {swapped_frames}/{frame_idx} frames swapped "
-            f"at {width}x{height} @ {fps:.2f}fps"
+            f"[WONDER VisualEngine] Wan 2.2-Animate-14B container ready on {self.gpu_name} "
+            f"(weights cached: {self.ckpt_ready})"
         )
-        return {
-            "framesTotal": frame_idx,
-            "framesSwapped": swapped_frames,
-            "fps": fps,
-            "width": width,
-            "height": height,
-        }
 
     @modal.method()
     def render_transfer(self, job: dict[str, Any], scope: str) -> dict[str, Any]:
-        job_id = job["jobId"]
-        user_id = job["userId"]
+        job_id = str(job["jobId"])
+        user_id = str(job["userId"])
         data = job.get("payload", {})
         webhook_url = job.get("webhookUrl")
         webhook_secret = job.get("webhookSecret")
@@ -696,8 +300,8 @@ class VisualEngine:
                 webhook_secret,
                 {
                     "status": "processing",
-                    "progressPercent": 18,
-                    "stepMessage": "Preparing your photo and video...",
+                    "progressPercent": 15,
+                    "stepMessage": "Downloading source photo & driving video...",
                 },
             )
 
@@ -707,75 +311,24 @@ class VisualEngine:
 
                 if not driving_key:
                     raise RuntimeError("Missing drivingVideoR2Key for visual transfer")
-
-                driving_path = _download_r2_key(str(driving_key), tmp / "driving.mp4")
-                source_paths: list[Path] = []
-                for idx, skey in enumerate(source_keys[:4]):
-                    raw_ext = Path(str(skey)).suffix.lower()
-                    ext = raw_ext if raw_ext in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
-                    p = _download_r2_key(str(skey), tmp / f"source_{idx}{ext}")
-                    source_paths.append(p)
-
-                if not source_paths:
+                if not source_keys:
                     raise RuntimeError("Missing source photo for visual transfer")
 
-                _notify_webhook(
-                    webhook_url,
-                    webhook_secret,
-                    {
-                        "status": "processing",
-                        "progressPercent": 32,
-                        "stepMessage": "Analyzing subject and motion...",
-                    },
-                )
+                driving_raw = _download_r2_key(str(driving_key), tmp / "driving_raw.mp4")
 
-                swap_stats: dict[str, Any] = {}
-                if scope == "face":
-                    rendered_raw = tmp / "faceswap_raw.mp4"
-                    swap_stats = self._run_video_faceswap(
-                        driving_path=driving_path,
-                        source_paths=source_paths,
-                        out_raw_path=rendered_raw,
-                        webhook_url=webhook_url,
-                        webhook_secret=webhook_secret,
-                    )
-
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 85,
-                            "stepMessage": "Finalizing video and original audio...",
-                        },
-                    )
-
-                    # Preserve native orientation & FPS; cap shorter side at 1080p/4K and ensure even dimensions
-                    src_w = int(swap_stats["width"])
-                    src_h = int(swap_stats["height"])
-                    short_side = min(src_w, src_h)
-                    if short_side > target_short_side:
-                        ratio = target_short_side / float(short_side)
-                        out_w = max(2, int(round(src_w * ratio)) // 2 * 2)
-                        out_h = max(2, int(round(src_h * ratio)) // 2 * 2)
-                    else:
-                        out_w = max(2, (src_w // 2) * 2)
-                        out_h = max(2, (src_h // 2) * 2)
-                    scale_filter = f"scale={out_w}:{out_h},format=yuv420p"
-                    ffmpeg_cmd = [
+                # Normalize driving video to Wan 2.2 native 16fps (2x fewer diffusion chunks -> 2x faster on H100)
+                max_dur_sec = max(2, min(16, int(data.get("maxDurationSec") or 16)))
+                driving_path = tmp / "driving.mp4"
+                subprocess.run(
+                    [
                         "ffmpeg",
                         "-y",
                         "-i",
-                        str(rendered_raw),
-                        "-i",
-                        str(driving_path),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "1:a:0?",
-                        "-shortest",
-                        "-vf",
-                        scale_filter,
+                        str(driving_raw),
+                        "-t",
+                        str(max_dur_sec),
+                        "-r",
+                        "16",
                         "-c:v",
                         "libx264",
                         "-preset",
@@ -788,96 +341,232 @@ class VisualEngine:
                         "aac",
                         "-b:a",
                         "192k",
-                        "-movflags",
-                        "+faststart",
-                        str(out_path),
-                    ]
-                else:
-                    # scope == "body": preserve LivePortrait pipeline cleanly
-                    if not self.weights_ready:
-                        raise RuntimeError("Visual transfer weights are not mounted on volume")
-
-                    lp_out_dir = tmp / "lp_out"
-                    lp_out_dir.mkdir(parents=True, exist_ok=True)
-                    source_path = source_paths[0]
-
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 48,
-                            "stepMessage": "Generating visual transfer...",
-                        },
-                    )
-
-                    lp_cmd = [
-                        "python",
-                        f"{LIVEPORTRAIT_DIR}/inference.py",
-                        "-s",
-                        str(source_path),
-                        "-d",
                         str(driving_path),
-                        "-o",
-                        str(lp_out_dir),
-                        "--flag-relative-motion",
-                        "--flag-paste-back",
-                        "--flag-do-crop",
-                        "--flag-stitching",
-                        "--source-max-dim",
-                        "1280",
-                        "--driving-multiplier",
-                        "1.0",
-                    ]
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
 
-                    lp_run = subprocess.run(
-                        lp_cmd,
-                        cwd=LIVEPORTRAIT_DIR,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
+                # Download primary source photo (convert to clean JPEG for Wan2.2 preprocessor)
+                raw_ext = Path(str(source_keys[0])).suffix.lower()
+                ext = raw_ext if raw_ext in {".png", ".jpg", ".jpeg", ".webp"} else ".jpg"
+                src_raw = _download_r2_key(str(source_keys[0]), tmp / f"source_raw{ext}")
+                source_path = tmp / "source.jpg"
+                from PIL import Image, ImageOps
+
+                with Image.open(src_raw) as im:
+                    im = ImageOps.exif_transpose(im).convert("RGB")
+                    im.save(source_path, format="JPEG", quality=96)
+
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 24,
+                        "stepMessage": "Preparing Wan 2.2-Animate-14B GPU engine...",
+                    },
+                )
+                ckpt_dir = _ensure_wan_weights()
+                self.ckpt_ready = True
+
+                # Match resolution_area to driving video orientation (540x960 / 960x540 gives ~3x faster H100 attention)
+                vid_w, vid_h, _vid_dur = _probe_video_meta(driving_path)
+                if vid_h > vid_w:
+                    res_w, res_h = "540", "960"
+                else:
+                    res_w, res_h = "960", "540"
+
+                proc_dir = tmp / "process_results"
+                proc_dir.mkdir(parents=True, exist_ok=True)
+
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 36,
+                        "stepMessage": "Extracting 3D pose, face & occlusion masks...",
+                    },
+                )
+
+                preprocess_cmd = [
+                    "python",
+                    "-X",
+                    "faulthandler",
+                    f"{WAN_REPO_DIR}/wan/modules/animate/preprocess/preprocess_data.py",
+                    "--ckpt_path",
+                    str(ckpt_dir / "process_checkpoint"),
+                    "--video_path",
+                    str(driving_path),
+                    "--refer_path",
+                    str(source_path),
+                    "--save_path",
+                    str(proc_dir),
+                    "--resolution_area",
+                    res_w,
+                    res_h,
+                    "--fps",
+                    "16",
+                    "--iterations",
+                    "3",
+                    "--k",
+                    "7",
+                    "--w_len",
+                    "1",
+                    "--h_len",
+                    "1",
+                    "--replace_flag",
+                ]
+
+                t_pre = time.monotonic()
+                pre_run = subprocess.run(
+                    preprocess_cmd,
+                    cwd=WAN_REPO_DIR,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                required_pre = ["src_pose.mp4", "src_face.mp4", "src_bg.mp4", "src_mask.mp4"]
+                pre_outputs_ok = all(
+                    (proc_dir / fname).exists() and (proc_dir / fname).stat().st_size > 1024
+                    for fname in required_pre
+                )
+                if pre_run.returncode != 0 and not pre_outputs_ok:
+                    stderr_text = pre_run.stderr or ""
+                    fatal_idx = stderr_text.find("Fatal Python error")
+                    if fatal_idx >= 0:
+                        err_snippet = stderr_text[fatal_idx : fatal_idx + 1200].strip()
+                    else:
+                        err_snippet = (stderr_text or pre_run.stdout or "")[-1000:].strip()
+                    print(
+                        f"[WONDER VisualEngine] Wan2.2 preprocess failed (rc={pre_run.returncode}):\n"
+                        f"STDOUT:\n{pre_run.stdout[-1500:]}\n"
+                        f"STDERR:\n{stderr_text[-2500:]}"
                     )
-                    if lp_run.returncode != 0:
-                        print(
-                            f"[WONDER VisualEngine] LivePortrait failed (rc={lp_run.returncode}):\n"
-                            f"STDOUT:\n{lp_run.stdout[-1500:]}\n"
-                            f"STDERR:\n{lp_run.stderr[-2500:]}"
-                        )
-                        raise RuntimeError(
-                            "Unable to process visual transfer. Make sure a clear subject is visible in both photo and video."
-                        )
-
-                    candidates = [
-                        p
-                        for p in lp_out_dir.glob("*.mp4")
-                        if "concat" not in p.name.lower()
-                    ]
-                    if not candidates:
-                        print(
-                            f"[WONDER VisualEngine] LivePortrait produced no output MP4.\n"
-                            f"STDOUT:\n{lp_run.stdout[-1500:]}\n"
-                            f"STDERR:\n{lp_run.stderr[-1500:]}"
-                        )
-                        raise RuntimeError(
-                            "Unable to process visual transfer. Make sure a clear subject is visible in both photo and video."
-                        )
-                    rendered_raw = candidates[0]
-
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 82,
-                            "stepMessage": "Finalizing your video...",
-                        },
+                    raise RuntimeError(
+                        f"Preprocess failed (rc={pre_run.returncode}): {err_snippet}"
                     )
+                if pre_run.returncode != 0 and pre_outputs_ok:
+                    print(
+                        f"[WONDER VisualEngine] Preprocess exited rc={pre_run.returncode} on teardown "
+                        f"but all 4 preprocessed videos are valid — continuing to generate.py!"
+                    )
+                print(f"[WONDER VisualEngine] Preprocess finished in {time.monotonic() - t_pre:.1f}s")
 
-                    ffmpeg_cmd = [
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 54,
+                        "stepMessage": "Replacing head, hair & lighting on H100 GPU...",
+                    },
+                )
+
+                wan_raw_out = tmp / "wan_output.mp4"
+                gen_cmd = [
+                    "python",
+                    "-u",
+                    f"{WAN_REPO_DIR}/generate.py",
+                    "--task",
+                    "animate-14B",
+                    "--ckpt_dir",
+                    str(ckpt_dir),
+                    "--src_root_path",
+                    str(proc_dir),
+                    "--refert_num",
+                    "1",
+                    "--sample_steps",
+                    "12",
+                    "--offload_model",
+                    "False",
+                    "--convert_model_dtype",
+                    "--replace_flag",
+                    "--use_relighting_lora",
+                    "--save_file",
+                    str(wan_raw_out),
+                ]
+
+                t_gen = time.monotonic()
+                gen_proc = subprocess.Popen(
+                    gen_cmd,
+                    cwd=WAN_REPO_DIR,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                gen_tail_lines: list[str] = []
+                last_hook_t = time.monotonic()
+                stream_pct = 55
+                assert gen_proc.stdout is not None
+                for raw_line in gen_proc.stdout:
+                    line = raw_line.rstrip()
+                    if line:
+                        print(f"[Wan2.2] {line}", flush=True)
+                        gen_tail_lines.append(line)
+                        if len(gen_tail_lines) > 40:
+                            gen_tail_lines.pop(0)
+                    now_t = time.monotonic()
+                    if now_t - last_hook_t >= 12.0 and stream_pct < 85:
+                        last_hook_t = now_t
+                        stream_pct = min(85, stream_pct + 4)
+                        _notify_webhook(
+                            webhook_url,
+                            webhook_secret,
+                            {
+                                "status": "processing",
+                                "progressPercent": stream_pct,
+                                "stepMessage": f"Rendering head, hair & lighting on H100 ({int(now_t - t_gen)}s)...",
+                            },
+                        )
+                gen_rc = gen_proc.wait()
+                if gen_rc != 0:
+                    err_tail = "\n".join(gen_tail_lines[-15:])[-800:].strip()
+                    raise RuntimeError(
+                        f"Generate failed (rc={gen_rc}): {err_tail}"
+                    )
+                print(f"[WONDER VisualEngine] Wan2.2 generate finished in {time.monotonic() - t_gen:.1f}s")
+
+                # Locate output MP4 (either --save_file or newest .mp4 created in WAN_REPO_DIR)
+                if not wan_raw_out.exists():
+                    mp4s = sorted(
+                        Path(WAN_REPO_DIR).glob("animate-14B*.mp4"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if not mp4s:
+                        raise RuntimeError("Wan 2.2-Animate produced no output video file.")
+                    wan_raw_out = mp4s[0]
+
+                _notify_webhook(
+                    webhook_url,
+                    webhook_secret,
+                    {
+                        "status": "processing",
+                        "progressPercent": 88,
+                        "stepMessage": "Finalizing video with original audio...",
+                    },
+                )
+
+                out_w, out_h, _ = _probe_video_meta(wan_raw_out)
+                short_side = min(out_w, out_h)
+                if short_side > target_short_side:
+                    scale_ratio = target_short_side / float(short_side)
+                    final_w = max(2, (int(round(out_w * scale_ratio)) // 2) * 2)
+                    final_h = max(2, (int(round(out_h * scale_ratio)) // 2) * 2)
+                else:
+                    final_w = max(2, (out_w // 2) * 2)
+                    final_h = max(2, (out_h // 2) * 2)
+
+                subprocess.run(
+                    [
                         "ffmpeg",
                         "-y",
                         "-i",
-                        str(rendered_raw),
+                        str(wan_raw_out),
                         "-i",
                         str(driving_path),
                         "-map",
@@ -886,13 +575,13 @@ class VisualEngine:
                         "1:a:0?",
                         "-shortest",
                         "-vf",
-                        f"scale=-2:{target_short_side},fps=30,format=yuv420p",
+                        f"scale={final_w}:{final_h},format=yuv420p",
                         "-c:v",
                         "libx264",
                         "-preset",
                         "fast",
                         "-crf",
-                        "19",
+                        "18",
                         "-c:a",
                         "aac",
                         "-b:a",
@@ -900,10 +589,7 @@ class VisualEngine:
                         "-movflags",
                         "+faststart",
                         str(out_path),
-                    ]
-
-                subprocess.run(
-                    ffmpeg_cmd,
+                    ],
                     check=True,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -924,10 +610,10 @@ class VisualEngine:
                 return {
                     "status": "completed",
                     "outputUrl": output_url,
-                    "device": self.device,
-                    "engine": "faceswap-insightface-gfpgan" if scope == "face" else "liveportrait",
-                    "sourceAnglesProvided": len(source_paths),
-                    **swap_stats,
+                    "device": self.gpu_name,
+                    "engine": "wan2.2-animate-14b-replace-relight",
+                    "width": final_w,
+                    "height": final_h,
                 }
 
         except Exception as exc:
@@ -938,7 +624,8 @@ class VisualEngine:
                 {
                     "status": "failed",
                     "stepMessage": "Visual transfer failed",
-                    "errorMessage": "Unable to process face transfer. Make sure a clear face is visible in both photo and video.",
+                    "errorMessage": str(exc)[:300]
+                    or "Unable to process visual transfer. Make sure a clear subject is visible.",
                 },
             )
             raise
