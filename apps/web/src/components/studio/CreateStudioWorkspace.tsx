@@ -164,6 +164,49 @@ interface PendingDropState {
   mode: 'move' | 'override';
 }
 
+interface AudioDragState {
+  sourceTrack: 'audio' | 'audio2';
+  segmentId: string;
+  title: string;
+  color: string;
+  bars: number[];
+  durationSec: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  clientX: number;
+  clientY: number;
+  targetTrack: 'audio' | 'audio2';
+  targetStartSec: number;
+  active: boolean;
+}
+
+function placeAudioSegmentAtTime(
+  list: AudioSegmentSpec[],
+  moved: AudioSegmentSpec,
+  targetStartSec: number
+): AudioSegmentSpec[] {
+  const cleanStart = Math.max(0, Number(targetStartSec.toFixed(2)));
+  const others = list.filter((s) => s.segmentId !== moved.segmentId);
+  const placed: AudioSegmentSpec = { ...moved, timelineStartSec: cleanStart };
+  const sorted = [...others, placed].sort(
+    (a, b) => a.timelineStartSec - b.timelineStartSec
+  );
+
+  // Preserve intentional timeline gaps/offsets while preventing same-lane overlap
+  let prevEnd = 0;
+  return sorted.map((seg, idx) => {
+    const rate = clampPlaybackRate(seg.playbackRate);
+    const dur = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
+    const start = idx === 0 ? Math.max(0, seg.timelineStartSec) : Math.max(prevEnd, seg.timelineStartSec);
+    prevEnd = Number((start + dur).toFixed(4));
+    return {
+      ...seg,
+      timelineStartSec: Number(start.toFixed(4)),
+    };
+  });
+}
+
 interface EditorSnapshot {
   v1Segments: VideoSegmentSpec[];
   v2Segments: VideoSegmentSpec[];
@@ -534,6 +577,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   // Menus & Drop Reorder state
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [pendingDrop, setPendingDrop] = useState<PendingDropState | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [audioDrag, setAudioDrag] = useState<AudioDragState | null>(null);
+  const audioDragMovedRef = useRef<boolean>(false);
 
   // Modal GPU AI Mouth-Sync & Export state + In-Page Playback Stage
   const [mouthSynced, setMouthSynced] = useState<boolean>(false);
@@ -797,6 +843,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     [totalDurationSec, maxPos]
   );
 
+  const timeSecToTilePos = useCallback(
+    (sec: number): number => {
+      if (totalDurationSec <= 0 || maxPos <= 0) return 0;
+      return Math.max(0, (sec / totalDurationSec) * maxPos);
+    },
+    [totalDurationSec, maxPos]
+  );
+
   // Active V1 & V2 matches at current playhead timestamp
   const v1EndSec = getTrackEndSec(v1Segments);
   const v1LookupSec =
@@ -847,7 +901,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const activeTrackSegments = getTrackSegments(activeTrack);
   const activeTrackTiles = getTrackTiles(activeTrack);
   const activeTile =
-    activeTrackTiles[Math.min(activeIndex, Math.max(0, activeTrackTiles.length - 1))];
+    activeTrack === 'audio' || activeTrack === 'audio2'
+      ? activeTrackTiles.find(
+          (t) => clampedTimeSec >= t.startSec - 0.05 && clampedTimeSec <= t.endSec + 0.05
+        ) ??
+        activeTrackTiles[Math.min(activeIndex, Math.max(0, activeTrackTiles.length - 1))]
+      : activeTrackTiles[Math.min(activeIndex, Math.max(0, activeTrackTiles.length - 1))];
   const activeSegmentId = activeTile?.segmentId ?? activeTrackSegments[0]?.segmentId;
   const activeSegIdx = activeTrackSegments.findIndex(
     (seg) => seg.segmentId === activeSegmentId
@@ -1093,6 +1152,121 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const panelW = isMobile ? 86 : 94;
   const cylinderR =
     Math.round(panelW / 2 / Math.tan(((STEP_DEG / 2) * Math.PI) / 180)) - 1;
+
+  // Live visual drag-and-drop tracking for A1 & A2 audio strips (reposition OR layer underneath)
+  useEffect(() => {
+    if (!audioDrag) return;
+
+    const computeDropTarget = (clientX: number, clientY: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect) {
+        return {
+          targetTrack: audioDrag.sourceTrack,
+          targetStartSec: audioDrag.targetStartSec,
+        };
+      }
+      const centerX = rect.left + rect.width * 0.5;
+      const relY = (clientY - rect.top) / Math.max(1, rect.height);
+      const targetTrack: 'audio' | 'audio2' = relY >= 0.78 ? 'audio2' : 'audio';
+
+      const pxPerSec =
+        totalDurationSec > 0 && maxPos > 0
+          ? (panelW * maxPos) / totalDurationSec
+          : panelW;
+      const rawSec = clampedTimeSec + (clientX - centerX) / Math.max(24, pxPerSec);
+      const snappedSec = Math.max(
+        0,
+        Math.min(Math.max(totalDurationSec, 1), Math.round(rawSec * 4) / 4)
+      );
+      return { targetTrack, targetStartSec: snappedSec };
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== audioDrag.pointerId) return;
+      const dx = e.clientX - audioDrag.startX;
+      const dy = e.clientY - audioDrag.startY;
+      const movedEnough = audioDrag.active || Math.hypot(dx, dy) >= 6;
+      if (movedEnough) {
+        audioDragMovedRef.current = true;
+        if (contextMenu) setContextMenu(null);
+      }
+      const { targetTrack, targetStartSec } = computeDropTarget(e.clientX, e.clientY);
+      setAudioDrag((prev) =>
+        prev
+          ? {
+              ...prev,
+              active: movedEnough,
+              clientX: e.clientX,
+              clientY: e.clientY,
+              targetTrack,
+              targetStartSec,
+            }
+          : null
+      );
+    };
+
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== audioDrag.pointerId) return;
+      const current = audioDrag;
+      setAudioDrag(null);
+      if (!current.active) return;
+
+      const { targetTrack, targetStartSec } = computeDropTarget(e.clientX, e.clientY);
+      const sourceList = current.sourceTrack === 'audio' ? a1Segments : a2Segments;
+      const seg = sourceList.find((s) => s.segmentId === current.segmentId);
+      if (!seg) return;
+
+      pushHistory();
+      const updatedSeg: AudioSegmentSpec = {
+        ...seg,
+        duckUnderA1: targetTrack === 'audio2',
+      };
+
+      if (current.sourceTrack === targetTrack) {
+        const setter = targetTrack === 'audio' ? setA1Segments : setA2Segments;
+        setter((prev) => placeAudioSegmentAtTime(prev, updatedSeg, targetStartSec));
+      } else if (current.sourceTrack === 'audio') {
+        setA1Segments((prev) => prev.filter((s) => s.segmentId !== seg.segmentId));
+        setA2Segments((prev) => placeAudioSegmentAtTime(prev, updatedSeg, targetStartSec));
+      } else {
+        setA2Segments((prev) => prev.filter((s) => s.segmentId !== seg.segmentId));
+        setA1Segments((prev) => placeAudioSegmentAtTime(prev, updatedSeg, targetStartSec));
+      }
+
+      setActiveTrack(targetTrack);
+      setPlayheadSec(targetStartSec);
+      const timeLabel = formatMonoTimestamp(targetStartSec);
+      toast.success(
+        targetTrack === 'audio2'
+          ? `Layered "${seg.title}" on A2 at ${timeLabel}`
+          : `Moved "${seg.title}" to A1 at ${timeLabel}`,
+        targetTrack === 'audio2'
+          ? { description: 'Plays together with A1 at this section.' }
+          : undefined
+      );
+    };
+
+    const onCancel = () => setAudioDrag(null);
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+  }, [
+    audioDrag,
+    a1Segments,
+    a2Segments,
+    clampedTimeSec,
+    contextMenu,
+    maxPos,
+    panelW,
+    pushHistory,
+    totalDurationSec,
+  ]);
 
   const handleLoadSampleProject = () => {
     videoColorIdxRef.current = 1;
@@ -4213,6 +4387,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           {/* 4. MIDDLE CONCAVE 3D CYLINDRICAL VIDEO & AUDIO STAGE */}
           <div className="flex-1 min-h-[172px] flex items-center justify-center overflow-hidden">
             <div
+              ref={stageRef}
               style={{ height: `${stageHeightPx}px` }}
               className="relative w-full overflow-hidden"
             >
@@ -4506,9 +4681,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     );
                   })}
 
-                  {/* A1: PRIMARY VOICE RIBBON (Real Decoded Speech Waveforms) */}
+                  {/* A1: PRIMARY VOICE RIBBON (Real Decoded Speech Waveforms — Drag to Move or Layer onto A2) */}
                   {audioSlices.map((slice, idx) => {
-                    const dist = idx - clampedPos;
+                    const slicePos = timeSecToTilePos(slice.startSec);
+                    const dist = slicePos - clampedPos;
                     if (Math.abs(dist) > 4.6) return null;
                     const isSegStart = a1Splits.includes(idx);
                     const splitGapDeg = a1Splits.filter((s) => s <= idx).length * 3.4;
@@ -4516,20 +4692,53 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       a1Splits.filter((s) => s <= clampedPos).length * 3.4;
                     const angleDeg = -(dist * STEP_DEG + (splitGapDeg - activeSplitDeg));
                     const isCenter = Math.abs(dist) < 0.45;
-                    const fade = Math.max(
-                      0.25,
-                      1 - Math.max(0, Math.abs(dist) - 3.0) * 0.48
+                    const isBeingDragged = Boolean(
+                      audioDrag?.active &&
+                        audioDrag.sourceTrack === 'audio' &&
+                        audioDrag.segmentId === slice.segmentId
                     );
+                    const fade = isBeingDragged
+                      ? 0.25
+                      : Math.max(0.25, 1 - Math.max(0, Math.abs(dist) - 3.0) * 0.48);
 
                     return (
                       <button
                         key={slice.id}
                         type="button"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || pendingDrop) return;
+                          e.stopPropagation();
+                          setPlaying(false);
+                          audioDragMovedRef.current = false;
+                          const seg = a1Segments.find((s) => s.segmentId === slice.segmentId);
+                          if (!seg) return;
+                          const rate = clampPlaybackRate(seg.playbackRate);
+                          setAudioDrag({
+                            sourceTrack: 'audio',
+                            segmentId: seg.segmentId,
+                            title: seg.title,
+                            color: seg.color,
+                            bars: slice.bars,
+                            durationSec: Math.max(0.5, (seg.trimOut - seg.trimIn) / rate),
+                            pointerId: e.pointerId,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            targetTrack: 'audio',
+                            targetStartSec: seg.timelineStartSec,
+                            active: false,
+                          });
+                        }}
                         onClick={(e) => {
-                          if (dragRef.current.moved) return;
+                          if (dragRef.current.moved || audioDragMovedRef.current) {
+                            audioDragMovedRef.current = false;
+                            return;
+                          }
                           openClipMenu(e, 'audio', idx);
                         }}
                         onContextMenu={(e) => openClipMenu(e, 'audio', idx)}
+                        title="Drag to move or drag down to layer under A1 · Tap for clip menu"
                         style={{
                           width: `${panelW}px`,
                           height: `${a1Height}px`,
@@ -4540,18 +4749,25 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                           transform: `translate(-50%, -50%) translateZ(${cylinderR}px) rotateY(${angleDeg}deg) translateZ(-${cylinderR}px)`,
                           backfaceVisibility: 'hidden',
                         }}
-                        className={`absolute overflow-hidden border-y border-r first:border-l flex items-center justify-center gap-[3.5px] px-2 transition-colors ${
-                          slice.stopped
-                            ? 'bg-canvas-recessed/80'
-                            : isCenter && activeTrack === 'audio'
-                              ? 'bg-[#F4F4F5]'
-                              : 'bg-white'
+                        className={`absolute overflow-hidden border-y border-r first:border-l flex items-center justify-center gap-[3.5px] px-2 transition-colors cursor-grab active:cursor-grabbing ${
+                          isBeingDragged
+                            ? 'border-dashed border-ink bg-canvas-recessed'
+                            : slice.stopped
+                              ? 'bg-canvas-recessed/80'
+                              : isCenter && activeTrack === 'audio'
+                                ? 'bg-[#F4F4F5]'
+                                : 'bg-white'
                         } ${activeTrack === 'audio' ? 'border-ink' : 'border-ink/40'}`}
                       >
                         <span
                           className="absolute top-0 inset-x-0 h-[3px]"
                           style={{ backgroundColor: slice.color }}
                         />
+                        {isSegStart && (
+                          <span className="pointer-events-none absolute top-1 left-1.5 z-10 max-w-[78px] truncate rounded px-1 py-0.5 bg-white/90 border border-line font-mono text-[8.5px] font-semibold text-ink leading-none">
+                            ⋮ {slice.clipTitle}
+                          </span>
+                        )}
                         {slice.stopped ? (
                           <span className="w-full h-[2px] bg-ink/25 rounded-full" />
                         ) : (
@@ -4581,9 +4797,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     );
                   })}
 
-                  {/* A2: STACKED MUSIC / BED RIBBON (Live Auto-Duck Attenuation + Corner Fade Flags + Beat Dots) */}
+                  {/* A2: STACKED MUSIC / BED RIBBON (Drag to Reposition Under Any Section or Move to A1) */}
                   {audioSlices2.map((slice, idx) => {
-                    const dist = idx - clampedPos;
+                    const slicePos = timeSecToTilePos(slice.startSec);
+                    const dist = slicePos - clampedPos;
                     if (Math.abs(dist) > 4.6) return null;
                     const isSegStart = a2Splits.includes(idx);
                     const isSegEnd =
@@ -4600,20 +4817,53 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       a2Splits.filter((s) => s <= clampedPos).length * 3.4;
                     const angleDeg = -(dist * STEP_DEG + (splitGapDeg - activeSplitDeg));
                     const isCenter = Math.abs(dist) < 0.45;
-                    const fade = Math.max(
-                      0.25,
-                      1 - Math.max(0, Math.abs(dist) - 3.0) * 0.48
+                    const isBeingDragged = Boolean(
+                      audioDrag?.active &&
+                        audioDrag.sourceTrack === 'audio2' &&
+                        audioDrag.segmentId === slice.segmentId
                     );
+                    const fade = isBeingDragged
+                      ? 0.25
+                      : Math.max(0.25, 1 - Math.max(0, Math.abs(dist) - 3.0) * 0.48);
 
                     return (
                       <button
                         key={slice.id}
                         type="button"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || pendingDrop) return;
+                          e.stopPropagation();
+                          setPlaying(false);
+                          audioDragMovedRef.current = false;
+                          const seg = a2Segments.find((s) => s.segmentId === slice.segmentId);
+                          if (!seg) return;
+                          const rate = clampPlaybackRate(seg.playbackRate);
+                          setAudioDrag({
+                            sourceTrack: 'audio2',
+                            segmentId: seg.segmentId,
+                            title: seg.title,
+                            color: seg.color,
+                            bars: slice.bars,
+                            durationSec: Math.max(0.5, (seg.trimOut - seg.trimIn) / rate),
+                            pointerId: e.pointerId,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            targetTrack: 'audio2',
+                            targetStartSec: seg.timelineStartSec,
+                            active: false,
+                          });
+                        }}
                         onClick={(e) => {
-                          if (dragRef.current.moved) return;
+                          if (dragRef.current.moved || audioDragMovedRef.current) {
+                            audioDragMovedRef.current = false;
+                            return;
+                          }
                           openClipMenu(e, 'audio2', idx);
                         }}
                         onContextMenu={(e) => openClipMenu(e, 'audio2', idx)}
+                        title="Drag to align under any section or drag up to A1 · Tap for clip menu"
                         style={{
                           width: `${panelW}px`,
                           height: `${a2Height}px`,
@@ -4624,18 +4874,25 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                           transform: `translate(-50%, -50%) translateZ(${cylinderR}px) rotateY(${angleDeg}deg) translateZ(-${cylinderR}px)`,
                           backfaceVisibility: 'hidden',
                         }}
-                        className={`absolute overflow-hidden border-y border-r first:border-l flex items-center justify-center gap-[3.5px] px-2 transition-colors ${
-                          slice.stopped
-                            ? 'bg-canvas-recessed/80'
-                            : isCenter && activeTrack === 'audio2'
-                              ? 'bg-[#F4F4F5]'
-                              : 'bg-white'
+                        className={`absolute overflow-hidden border-y border-r first:border-l flex items-center justify-center gap-[3.5px] px-2 transition-colors cursor-grab active:cursor-grabbing ${
+                          isBeingDragged
+                            ? 'border-dashed border-ink bg-canvas-recessed'
+                            : slice.stopped
+                              ? 'bg-canvas-recessed/80'
+                              : isCenter && activeTrack === 'audio2'
+                                ? 'bg-[#F4F4F5]'
+                                : 'bg-white'
                         } ${activeTrack === 'audio2' ? 'border-ink' : 'border-ink/40'}`}
                       >
                         <span
                           className="absolute top-0 inset-x-0 h-[3px]"
                           style={{ backgroundColor: slice.color }}
                         />
+                        {isSegStart && (
+                          <span className="pointer-events-none absolute top-1 left-1.5 z-10 max-w-[78px] truncate rounded px-1 py-0.5 bg-white/90 border border-line font-mono text-[8.5px] font-semibold text-ink leading-none">
+                            ⋮ {slice.clipTitle}
+                          </span>
+                        )}
                         {hasFadeIn && (
                           <span
                             aria-hidden="true"
@@ -4686,6 +4943,92 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     );
                   })}
                 </div>
+                {/* Live Audio Drag-and-Drop Lane Rails & Exact Drop Position Preview */}
+                {audioDrag?.active && (
+                  <div
+                    className="pointer-events-none absolute inset-x-3 bottom-1 z-35 flex flex-col gap-1"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className={`h-8 rounded-xl border-2 border-dashed flex items-center justify-between px-3 transition-colors ${
+                        audioDrag.targetTrack === 'audio'
+                          ? 'border-ink bg-white/95 text-ink shadow-studio'
+                          : 'border-line-strong bg-white/75 text-ink-muted'
+                      }`}
+                    >
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider">
+                        A1 · Main Audio
+                      </span>
+                      {audioDrag.targetTrack === 'audio' && (
+                        <span className="px-2 py-0.5 rounded-full bg-ink text-white font-mono text-[10px] font-semibold tabular-nums">
+                          Drop at {formatMonoTimestamp(audioDrag.targetStartSec)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className={`h-8 rounded-xl border-2 border-dashed flex items-center justify-between px-3 transition-colors ${
+                        audioDrag.targetTrack === 'audio2'
+                          ? 'border-ink bg-white/95 text-ink shadow-studio'
+                          : 'border-line-strong bg-white/75 text-ink-muted'
+                      }`}
+                    >
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider">
+                        A2 · Layer Underneath (Plays Together)
+                      </span>
+                      {audioDrag.targetTrack === 'audio2' && (
+                        <span className="px-2 py-0.5 rounded-full bg-ink text-white font-mono text-[10px] font-semibold tabular-nums">
+                          Layer at {formatMonoTimestamp(audioDrag.targetStartSec)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Floating Visual Ghost Card Following Pointer While Dragging Audio */}
+                {audioDrag?.active && (
+                  <div
+                    style={{
+                      left: `${audioDrag.clientX}px`,
+                      top: `${audioDrag.clientY}px`,
+                      transform: 'translate(-50%, -115%)',
+                    }}
+                    className="pointer-events-none fixed z-50 w-[176px] rounded-xl bg-white border-2 border-ink shadow-studio-lg overflow-hidden"
+                    aria-hidden="true"
+                  >
+                    <div
+                      className="h-[3px] w-full"
+                      style={{ backgroundColor: audioDrag.color }}
+                    />
+                    <div className="px-2.5 py-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-semibold text-ink truncate">
+                          {audioDrag.title}
+                        </span>
+                        <span className="font-mono text-[9.5px] text-ink-muted shrink-0 tabular-nums">
+                          {audioDrag.durationSec.toFixed(1)}s
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-center gap-[3px] h-5">
+                        {audioDrag.bars.slice(0, 8).map((h, i) => (
+                          <span
+                            key={i}
+                            className="w-[3px] rounded-full"
+                            style={{
+                              backgroundColor: audioDrag.color,
+                              height: `${Math.max(5, Math.round(h * 0.2))}px`,
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="rounded-full bg-ink text-white px-2 py-0.5 text-center font-mono text-[9.5px] font-semibold tabular-nums">
+                        {audioDrag.targetTrack === 'audio2'
+                          ? `Layer A2 · ${formatMonoTimestamp(audioDrag.targetStartSec)}`
+                          : `A1 · ${formatMonoTimestamp(audioDrag.targetStartSec)}`}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
