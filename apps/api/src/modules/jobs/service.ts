@@ -2,6 +2,8 @@ import type { JobType } from '../../types.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { dispatchInferenceJob } from '../../services/inference.js';
 import { calculateJobTokenCost } from '../billing/pricing.js';
+import { getPlanConcurrentJobLimit, isAdminEmail } from '../../config/limits.js';
+import { reportGpuAlert } from '../../services/observability.js';
 
 export class InsufficientTokensError extends Error {
   statusCode = 402;
@@ -16,8 +18,24 @@ export class InsufficientTokensError extends Error {
   }
 }
 
+export class TooManyActiveJobsError extends Error {
+  statusCode = 429;
+  activeCount: number;
+  limit: number;
+
+  constructor(activeCount: number, limit: number) {
+    super(
+      `You already have ${activeCount} active job${activeCount === 1 ? '' : 's'} running (plan limit: ${limit}). Wait for a job to finish before starting another.`
+    );
+    this.name = 'TooManyActiveJobsError';
+    this.activeCount = activeCount;
+    this.limit = limit;
+  }
+}
+
 export interface CreateJobParams {
   userId: string;
+  userEmail?: string | null;
   projectId?: string | null;
   type: JobType;
   inputPayload: Record<string, unknown>;
@@ -30,7 +48,28 @@ export async function createAndDispatchJob(params: CreateJobParams) {
   const cost = calculateJobTokenCost(params.type, params.inputPayload);
   let remainingBalance: number | undefined;
 
+  const isAdmin = isAdminEmail(params.userEmail);
+
   if (supabase) {
+    // 0. Enforce concurrent active GPU job cap (bypassed for admin accounts)
+    if (!isAdmin) {
+      const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
+      const [profileRes, activeRes] = await Promise.all([
+        supabase.from('profiles').select('tier').eq('id', params.userId).maybeSingle(),
+        supabase
+          .from('jobs')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', params.userId)
+          .in('status', ['queued', 'processing'])
+          .gte('created_at', fifteenMinAgo),
+      ]);
+      const limit = getPlanConcurrentJobLimit(profileRes.data?.tier);
+      const activeCount = activeRes.count ?? 0;
+      if (activeCount >= limit) {
+        throw new TooManyActiveJobsError(activeCount, limit);
+      }
+    }
+
     // 1. Persist job first so ledger row can reference job_id
     const { error } = await supabase.from('jobs').insert({
       id: jobId,
@@ -119,6 +158,12 @@ export async function createAndDispatchJob(params: CreateJobParams) {
       createdAt: now,
     };
   } catch (err) {
+    reportGpuAlert('job_dispatch_failed', {
+      jobId,
+      userId: params.userId,
+      type: params.type,
+      error: err instanceof Error ? err.message : String(err),
+    });
     // Immediate automatic refund if dispatch itself fails
     if (supabase && cost.tokens > 0) {
       await supabase.rpc('refund_user_tokens', {

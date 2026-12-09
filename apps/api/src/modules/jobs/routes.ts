@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
+import { reportGpuAlert } from '../../services/observability.js';
 
 const webhookSchema = z.object({
   status: z.enum(['processing', 'completed', 'failed']),
@@ -58,6 +59,12 @@ async function reconcileStaleJobs(
 
     if (updated) {
       reconciledIds.add(jobId);
+      reportGpuAlert('job_stale_timeout', {
+        jobId,
+        userId: updated.user_id,
+        type: updated.type,
+        tokenCost: updated.token_cost,
+      });
       if (typeof updated.token_cost === 'number' && updated.token_cost > 0) {
         await supabase.rpc('refund_user_tokens', {
           p_user_id: updated.user_id,

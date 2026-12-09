@@ -287,10 +287,53 @@ export const wonderApi = {
       body: JSON.stringify(payload),
     }),
 
+  listProjects: () =>
+    apiRequest<{
+      projects: Array<{
+        id: string;
+        title: string;
+        active_studio?: string;
+        timeline?: Record<string, unknown> | null;
+        updated_at?: string;
+        created_at?: string;
+      }>;
+    }>('/api/v1/projects'),
+
   createProject: (payload: { title: string; timeline?: Record<string, unknown> }) =>
-    apiRequest<{ project: { id: string; title: string } }>('/api/v1/projects', {
+    apiRequest<{ project: { id: string; title: string; updated_at?: string } }>('/api/v1/projects', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  updateProject: (
+    projectId: string,
+    payload: { title?: string; timeline?: Record<string, unknown> }
+  ) =>
+    apiRequest<{ project: { id: string; title: string; updated_at?: string } }>(
+      `/api/v1/projects/${projectId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteProject: (projectId: string) =>
+    apiRequest<{ deleted: boolean; id: string }>(`/api/v1/projects/${projectId}`, {
+      method: 'DELETE',
+    }),
+
+  getStorageUsage: () =>
+    apiRequest<{
+      usedBytes: number;
+      quotaBytes: number;
+      tier: string;
+      isAdmin: boolean;
+      assetCount: number;
+    }>('/api/v1/assets/usage'),
+
+  deleteAsset: (assetId: string) =>
+    apiRequest<{ deleted: boolean; id: string }>(`/api/v1/assets/${assetId}`, {
+      method: 'DELETE',
     }),
 
   requestMouthSync: (projectId: string, payload: MouthSyncPayload) =>

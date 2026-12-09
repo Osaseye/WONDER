@@ -44,11 +44,12 @@ import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia
 import { formatHumanMediaName } from '@/lib/mediaLabels';
 import {
   createDraftId,
-  deleteCreateDraft,
+  deleteCreateDraftCloud,
   formatDraftSavedTime,
   loadCreateDrafts,
-  renameCreateDraft,
-  saveCreateDraft,
+  renameCreateDraftCloud,
+  saveCreateDraftCloud,
+  syncDraftsFromCloud,
   type StudioProjectDraft,
 } from '@/lib/createDrafts';
 import {
@@ -566,6 +567,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [savedVisualRenders, setSavedVisualRenders] = useState<VisualRender[]>([]);
   const [drafts, setDrafts] = useState<StudioProjectDraft[]>(() => loadCreateDrafts());
   const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
+
+  // Pull cloud-synced drafts from Supabase so projects follow the user across phone & desktop
+  useEffect(() => {
+    let active = true;
+    void syncDraftsFromCloud().then((merged) => {
+      if (active) setDrafts(merged);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [projectTitle, setProjectTitle] = useState<string>('Untitled Project');
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
@@ -1543,6 +1555,36 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     toast(nextMuted ? 'Muted audio clip' : 'Unmuted audio clip');
   };
 
+  const moveAudioToOtherLane = (track: 'audio' | 'audio2', segmentId: string) => {
+    setContextMenu(null);
+    const sourceList = track === 'audio' ? a1Segments : a2Segments;
+    const moving = sourceList.find((s) => s.segmentId === segmentId);
+    if (!moving) return;
+
+    pushHistory();
+    const targetTrack: 'audio' | 'audio2' = track === 'audio' ? 'audio2' : 'audio';
+    const updatedSeg: AudioSegmentSpec = {
+      ...moving,
+      duckUnderA1: targetTrack === 'audio2',
+    };
+
+    if (track === 'audio') {
+      setA1Segments((prev) =>
+        computeMagneticTrackLayout(prev.filter((s) => s.segmentId !== segmentId))
+      );
+      setA2Segments((prev) => computeMagneticTrackLayout([...prev, updatedSeg]));
+    } else {
+      setA2Segments((prev) =>
+        computeMagneticTrackLayout(prev.filter((s) => s.segmentId !== segmentId))
+      );
+      setA1Segments((prev) => computeMagneticTrackLayout([...prev, updatedSeg]));
+    }
+    setActiveTrack(targetTrack);
+    toast.success(
+      targetTrack === 'audio2' ? 'Layered audio clip onto A2' : 'Moved audio clip to A1'
+    );
+  };
+
   const handleExtractAudioToA1 = async (
     track: 'video' | 'video2',
     segmentId: string
@@ -2001,8 +2043,39 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       setV1Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
       setActiveTrack('video');
       setPlayheadSec(startBefore);
+      setV1Muted(true);
       if (!silent) {
         toast.success('Video added to timeline');
+        if (v.videoUrl) {
+          const libAudioSegId = `aseg-${idCounterRef.current++}`;
+          void probeVideoEmbeddedAudio(v.videoUrl, 64).then(({ hasAudio, durationSec, peaks }) => {
+            if (!hasAudio || peaks.length === 0) return;
+            const safeDur = Math.max(0.5, durationSec);
+            const extractedSeg: AudioSegmentSpec = {
+              segmentId: libAudioSegId,
+              title: `${displayTitle} · Audio`,
+              color: CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length],
+              sourceUrl: v.videoUrl ?? null,
+              r2Key: v.r2Key ?? null,
+              assetId: v.assetId ?? null,
+              sourceDurationSec: safeDur,
+              trimIn: 0,
+              trimOut: safeDur,
+              timelineStartSec: 0,
+              volume: 1,
+              muted: false,
+              duckUnderA1: false,
+              waveformPeaks: peaks,
+            };
+            setA1Segments((prev) => computeMagneticTrackLayout([...prev, extractedSeg]));
+            setV1Segments((prev) =>
+              prev.map((s) =>
+                s.segmentId === segId ? { ...s, linkedAudioSegId: libAudioSegId } : s
+              )
+            );
+            setV1Muted(true);
+          });
+        }
       }
     }
 
@@ -2132,7 +2205,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     const cleanTitle = formatHumanMediaName(file.name, 'Video Clip');
     const targetMode: 'append' | 'stack' =
       activeTrack === 'video2' && v1Segments.length > 0 ? 'stack' : 'append';
-    const shouldAutoExtract = a1Segments.length === 0 && targetMode === 'append';
+    const shouldAutoExtract = targetMode === 'append';
+
+    // Mute V1 embedded audio immediately when adding to V1 so separated A1 is the single source of truth
+    if (shouldAutoExtract) {
+      setV1Muted(true);
+    }
 
     addVideoSegment(
       {
@@ -2152,7 +2230,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     toast.success(targetMode === 'stack' ? 'Video stacked on V2' : 'Video added to timeline');
     e.target.value = '';
 
-    // Automatically probe & extract embedded audio from the uploaded video onto A1 when A1 is empty
+    // Automatically separate embedded audio from every uploaded V1 video onto A1
     if (shouldAutoExtract) {
       void probeVideoEmbeddedAudio(blobUrl, 64).then(({ hasAudio, durationSec, peaks }) => {
         if (!hasAudio || peaks.length === 0) return;
@@ -2173,9 +2251,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           duckUnderA1: false,
           waveformPeaks: peaks,
         };
-        setA1Segments((prev) =>
-          prev.length === 0 ? computeMagneticTrackLayout([extractedSeg]) : prev
-        );
+        setA1Segments((prev) => computeMagneticTrackLayout([...prev, extractedSeg]));
         setV1Segments((prev) =>
           prev.map((s) =>
             s.segmentId === segId
@@ -2339,7 +2415,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
     const firstThumb =
       v1Segments[0]?.thumbnails?.[0] ?? v2Segments[0]?.thumbnails?.[0] ?? null;
-    const nextDrafts = saveCreateDraft({
+    setCurrentDraftId(draftId);
+    setProjectTitle(cleanTitle);
+
+    void saveCreateDraftCloud({
       id: draftId,
       cloudProjectId: projectIdRef.current,
       title: cleanTitle,
@@ -2366,11 +2445,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       durationSec: totalDurationSec,
       clipCount: totalClips,
       thumbnailUrl: firstThumb,
+    }).then(({ drafts: nextDrafts, cloudProjectId, synced }) => {
+      setDrafts(nextDrafts);
+      if (cloudProjectId) projectIdRef.current = cloudProjectId;
+      toast.success(
+        synced ? `Saved "${cleanTitle}" to cloud` : `Saved draft "${cleanTitle}"`
+      );
     });
-    setDrafts(nextDrafts);
-    setCurrentDraftId(draftId);
-    setProjectTitle(cleanTitle);
-    toast.success(`Saved draft "${cleanTitle}"`);
   };
 
   const handleOpenDraft = (draft: StudioProjectDraft) => {
@@ -2411,21 +2492,24 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       setEditingDraftTitle('');
       return;
     }
-    const nextDrafts = renameCreateDraft(draftId, trimmed);
-    setDrafts(nextDrafts);
     if (currentDraftId === draftId) setProjectTitle(trimmed);
     setEditingDraftId(null);
     setEditingDraftTitle('');
-    toast.success('Project renamed');
+    void renameCreateDraftCloud(draftId, trimmed).then((nextDrafts) => {
+      setDrafts(nextDrafts);
+      toast.success('Project renamed');
+    });
   };
 
   const handleDeleteDraft = (draftId: string) => {
-    const nextDrafts = deleteCreateDraft(draftId);
-    setDrafts(nextDrafts);
     if (currentDraftId === draftId) {
       setCurrentDraftId(null);
+      projectIdRef.current = null;
     }
-    toast.success('Draft removed');
+    void deleteCreateDraftCloud(draftId).then((nextDrafts) => {
+      setDrafts(nextDrafts);
+      toast.success('Draft removed');
+    });
   };
 
   const handleNewProject = () => {
@@ -2479,60 +2563,127 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     throw new Error('Still processing — check Creations in Library shortly.');
   };
 
-  // Pillar 3: 1-Click Auto-Captions (Faster-Whisper)
+  // Pillar 3: 1-Click Auto-Captions (Faster-Whisper across all active audio segments)
   const handleGenerateCaptions = async () => {
     if (captioning) return;
     setCaptioning(true);
-    setJobProgress(25);
-    setJobStepMsg('Faster-Whisper transcribing speech…');
+    setJobProgress(15);
+    setJobStepMsg('Preparing audio for transcription…');
 
     try {
       const latest = await flushPendingUploads();
-      const cloudA1 = latest.a1.find(hasCloudMedia);
-      const cloudV1 = latest.v1.find(hasCloudMedia);
+      const activeA1 = latest.a1.filter((s) => !s.muted && hasCloudMedia(s));
+      const activeA2 = latest.a2.filter((s) => !s.muted && hasCloudMedia(s));
+      const activeV1 = !v1Muted ? latest.v1.filter(hasCloudMedia) : [];
 
-      if (cloudA1 || cloudV1) {
-        try {
-          const res = await wonderApi.generateAutoCaptions({
-            audioAssetId: cloudA1?.assetId ?? null,
-            audioR2Key: cloudA1?.r2Key ?? null,
-            audioUrl: isRemoteHttpUrl(cloudA1?.sourceUrl) ? cloudA1?.sourceUrl : null,
-            videoAssetId: cloudV1?.assetId ?? null,
-            videoR2Key: cloudV1?.r2Key ?? null,
-            videoUrl: isRemoteHttpUrl(cloudV1?.sourceUrl) ? cloudV1?.sourceUrl : null,
-          });
+      type CaptionTarget = {
+        kind: 'audio' | 'video';
+        seg: AudioSegmentSpec | VideoSegmentSpec;
+      };
 
-          const anchorSeg = cloudA1 ?? cloudV1!;
-          const timeShift = anchorSeg.timelineStartSec - anchorSeg.trimIn;
-          const segEnd =
-            anchorSeg.timelineStartSec + (anchorSeg.trimOut - anchorSeg.trimIn);
+      const targets: CaptionTarget[] =
+        activeA1.length > 0
+          ? activeA1.map((seg) => ({ kind: 'audio', seg }))
+          : activeA2.length > 0
+            ? activeA2.map((seg) => ({ kind: 'audio', seg }))
+            : activeV1.map((seg) => ({ kind: 'video', seg }));
 
-          const mapped: CaptionCue[] = (res.captions ?? [])
-            .map((c, idx) => ({
-              id: c.id || `cap-${idx}`,
-              startSec: Number(Math.max(0, c.startSec + timeShift).toFixed(2)),
-              endSec: Number(Math.min(Math.max(totalDurationSec, segEnd), c.endSec + timeShift).toFixed(2)),
-              text: c.text.trim(),
-            }))
-            .filter((c) => c.text.length > 0 && c.endSec > c.startSec + 0.05);
+      if (targets.length > 0) {
+        const allMapped: CaptionCue[] = [];
+        let failedCount = 0;
+        let lastErrorMsg = '';
 
-          if (mapped.length > 0) {
-            pushHistory();
-            setCaptions(mapped);
-            setBurnCaptions(true);
-            setCaptionsVisible(true);
-            toast.success(`Generated ${mapped.length} auto-captions`, {
-              description: 'Synchronized with Faster-Whisper · Burn on Export enabled.',
-            });
-            return;
+        for (let i = 0; i < targets.length; i += 1) {
+          const { kind, seg } = targets[i];
+          setJobProgress(Math.round(25 + (i / targets.length) * 65));
+          setJobStepMsg(
+            targets.length > 1
+              ? `Transcribing audio clip ${i + 1} of ${targets.length}…`
+              : 'Transcribing speech and arranging captions…'
+          );
+
+          try {
+            const res = await wonderApi.generateAutoCaptions(
+              kind === 'audio'
+                ? {
+                    audioAssetId: seg.assetId ?? null,
+                    audioR2Key: seg.r2Key ?? null,
+                    audioUrl: isRemoteHttpUrl(seg.sourceUrl) ? seg.sourceUrl : null,
+                  }
+                : {
+                    videoAssetId: seg.assetId ?? null,
+                    videoR2Key: seg.r2Key ?? null,
+                    videoUrl: isRemoteHttpUrl(seg.sourceUrl) ? seg.sourceUrl : null,
+                  }
+            );
+
+            const rate = clampPlaybackRate(seg.playbackRate);
+            const segDur = Math.max(0.5, (seg.trimOut - seg.trimIn) / rate);
+            const segStart = seg.timelineStartSec;
+            const segEnd = segStart + segDur;
+
+            for (let idx = 0; idx < (res.captions ?? []).length; idx += 1) {
+              const c = res.captions[idx];
+              const text = String(c.text ?? '').trim();
+              if (!text) continue;
+              // Keep cues overlapping the trimmed window [trimIn, trimOut]
+              if (c.endSec <= seg.trimIn + 0.02 || c.startSec >= seg.trimOut - 0.02) {
+                continue;
+              }
+              const clippedStart = Math.max(seg.trimIn, c.startSec);
+              const clippedEnd = Math.min(seg.trimOut, c.endSec);
+              const tlStart = segStart + (clippedStart - seg.trimIn) / rate;
+              const tlEnd = segStart + (clippedEnd - seg.trimIn) / rate;
+              if (tlEnd > tlStart + 0.05) {
+                allMapped.push({
+                  id: `cap-${seg.segmentId}-${idx}`,
+                  startSec: Number(Math.max(0, tlStart).toFixed(2)),
+                  endSec: Number(Math.min(Math.max(totalDurationSec, segEnd), tlEnd).toFixed(2)),
+                  text,
+                });
+              }
+            }
+          } catch (err) {
+            failedCount += 1;
+            lastErrorMsg = err instanceof Error ? err.message : 'Transcription request failed';
           }
-          toast('No speech detected in active clip');
-          return;
-        } catch {
-          // Fall through to clean local sample captions if offline/unauthenticated
         }
+
+        allMapped.sort((a, b) => a.startSec - b.startSec);
+
+        if (allMapped.length > 0) {
+          pushHistory();
+          setCaptions(allMapped);
+          setBurnCaptions(true);
+          setCaptionsVisible(true);
+          setCaptionsSheetOpen(true);
+          toast.success(`Generated ${allMapped.length} captions`, {
+            description: 'Words arranged on timeline · tap any line to edit.',
+          });
+          return;
+        }
+
+        if (failedCount > 0) {
+          toast.error('Could not transcribe audio', {
+            description: lastErrorMsg || 'Check your connection and try again.',
+          });
+          return;
+        }
+
+        toast('No spoken words detected in the active audio');
+        return;
       }
 
+      const hasAnyAudio =
+        latest.a1.some((s) => !s.muted) ||
+        latest.a2.some((s) => !s.muted) ||
+        (!v1Muted && latest.v1.length > 0);
+      if (!hasAnyAudio) {
+        toast('Add or unmute an audio track first to generate captions');
+        return;
+      }
+
+      // Offline sample project fallback (only when using built-in sample cards with no cloud media)
       const matchingVoiceRender = voiceRenders.find(
         (r) => r.title === latest.a1[0]?.title && r.scriptText
       );
@@ -2544,9 +2695,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       setCaptions(fallbackCues);
       setBurnCaptions(true);
       setCaptionsVisible(true);
-      toast.success(`Auto-captions ready (${fallbackCues.length} cues)`, {
-        description: 'Live editorial captions synced to timeline.',
-      });
+      setCaptionsSheetOpen(true);
+      toast.success(`Sample captions ready (${fallbackCues.length} cues)`);
     } finally {
       setCaptioning(false);
       setJobProgress(0);
@@ -4598,28 +4748,50 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 <>
                   <button
                     type="button"
-                    disabled={!activeSegmentObj}
-                    onClick={() => {
-                      if (!activeSegmentObj) return;
-                      const cur = (activeSegmentObj as AudioSegmentSpec).fadeInSec ?? 0;
-                      const next = cur === 0 ? 0.6 : cur < 1.2 ? 1.5 : 0;
-                      updateAudioFade(
-                        activeTrack,
-                        activeSegmentObj.segmentId,
-                        next,
-                        next
-                      );
-                      toast(
-                        next === 0 ? 'Audio fades cleared' : `Fade In/Out set to ${next}s`
-                      );
-                    }}
+                    data-wonder-target="create-move-btn"
+                    disabled={!canMoveLeft}
+                    onClick={() =>
+                      activeSegmentId && moveSegment(activeTrack, activeSegmentId, -1)
+                    }
                     className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
                   >
-                    <Waveform weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <ArrowLeft weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
-                      {((activeSegmentObj as AudioSegmentSpec | undefined)?.fadeInSec ?? 0) > 0
-                        ? `Fade ${(activeSegmentObj as AudioSegmentSpec).fadeInSec}s`
-                        : 'Fade'}
+                      Move ←
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canMoveRight}
+                    onClick={() =>
+                      activeSegmentId && moveSegment(activeTrack, activeSegmentId, 1)
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <ArrowRight weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      Move →
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeSegmentObj}
+                    onClick={() =>
+                      activeSegmentId &&
+                      moveAudioToOtherLane(activeTrack, activeSegmentId)
+                    }
+                    title={
+                      activeTrack === 'audio'
+                        ? 'Move audio clip to A2 layered lane'
+                        : 'Move audio clip to A1 main lane'
+                    }
+                    className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed disabled:opacity-30 text-ink transition-colors"
+                  >
+                    <StackSimple weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                    <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
+                      {activeTrack === 'audio' ? 'Layer A2' : 'Main A1'}
                     </span>
                   </button>
 
@@ -4721,7 +4893,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               <button
                 type="button"
                 data-wonder-target="create-delete-btn"
-                onClick={() => deleteSliceOrClip(activeTrack, activeIndex, false)}
+                onClick={() => deleteSliceOrClip(activeTrack, activeIndex, true)}
+                title="Remove selected clip (Split first to cut part of a clip)"
                 className="flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-1.5 py-1.5 sm:px-2 sm:py-2 rounded-xl hover:bg-canvas-recessed text-ink transition-colors"
               >
                 <Trash weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />

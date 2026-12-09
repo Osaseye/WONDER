@@ -4,6 +4,8 @@ import { env } from '../../config/env.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
+import { enforceRateLimit } from '../../config/limits.js';
+import { reportGpuAlert } from '../../services/observability.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -257,6 +259,7 @@ export async function projectRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'captions', user.id, user.email)) return;
     const supabase = getSupabaseAdmin();
     const keyMap = await resolveOwnedAssetR2Keys(supabase, user.id, [
       parsed.data.audioAssetId,
@@ -294,11 +297,16 @@ export async function projectRoutes(app: FastifyInstance) {
         ...(videoR2Key ? { videoR2Key } : {}),
         ...(videoUrl ? { videoUrl } : {}),
       }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(90_000),
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => res.statusText);
+      reportGpuAlert('auto_captions_worker_error', {
+        userId: user.id,
+        status: res.status,
+        details: errText.slice(0, 300),
+      });
       return reply.status(502).send({
         error: `Auto-captions worker error (${res.status})`,
         details: errText.slice(0, 400),
@@ -358,6 +366,26 @@ export async function projectRoutes(app: FastifyInstance) {
     return { project: data };
   });
 
+  app.delete('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { deleted: true, id, mode: 'dev-fallback' };
+    }
+
+    const { error } = await supabase
+      .from('projects')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to delete project', details: error.message });
+    }
+    return { deleted: true, id };
+  });
+
   // Trigger AI Mouth-Sync job on a Create Studio project
   // Note: `public.jobs` check constraint requires `type = 'mouth_sync'` (which dispatches to `/mouth_sync` on `wonder-create-engine`).
   app.post('/:id/mouth-sync', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -371,6 +399,7 @@ export async function projectRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'export', user.id, user.email)) return;
     const supabase = getSupabaseAdmin();
 
     const videoAssetId = cleanOptionalString(parsed.data.videoAssetId);
@@ -392,6 +421,7 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       projectId: UUID_REGEX.test(id) ? id : null,
       type: 'mouth_sync',
       inputPayload: {
@@ -422,6 +452,7 @@ export async function projectRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'export', user.id, user.email)) return;
     const supabase = getSupabaseAdmin();
     const data = parsed.data;
 
@@ -522,6 +553,7 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       projectId: validProjectId,
       type: 'create_export',
       inputPayload,

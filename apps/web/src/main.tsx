@@ -14,9 +14,15 @@ import '@fontsource/ibm-plex-mono/500.css';
 import '@fontsource/ibm-plex-mono/600.css';
 import './index.css';
 import App from './App.tsx';
+import { StudioErrorBoundary } from './components/common/StudioErrorBoundary';
+import { initFrontendObservability } from './lib/observability';
+
+initFrontendObservability();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <StudioErrorBoundary>
+      <App />
+    </StudioErrorBoundary>
   </StrictMode>
 );

@@ -13,14 +13,18 @@ import { projectRoutes } from './modules/projects/routes.js';
 import { voiceRoutes } from './modules/voice/routes.js';
 import { visualRoutes } from './modules/visual/routes.js';
 import { billingRoutes } from './modules/billing/routes.js';
-import { InsufficientTokensError } from './modules/jobs/service.js';
+import {
+  InsufficientTokensError,
+  TooManyActiveJobsError,
+} from './modules/jobs/service.js';
+import { reportServerError } from './services/observability.js';
 
 export async function buildApp() {
   const app = Fastify({
     logger: true,
   });
 
-  app.setErrorHandler((err, _request, reply) => {
+  app.setErrorHandler((err, request, reply) => {
     if (err instanceof InsufficientTokensError) {
       return reply.status(402).send({
         error: 'Insufficient tokens',
@@ -29,7 +33,21 @@ export async function buildApp() {
         available: err.available,
       });
     }
+    if (err instanceof TooManyActiveJobsError) {
+      return reply.status(429).send({
+        error: err.message,
+        code: 'CONCURRENT_JOB_LIMIT',
+        activeCount: err.activeCount,
+        limit: err.limit,
+      });
+    }
     const statusCode = (err as { statusCode?: number }).statusCode ?? 500;
+    if (statusCode >= 500) {
+      reportServerError(`${request.method} ${request.url}`, err, {
+        statusCode,
+        userId: request.authUser?.id ?? null,
+      });
+    }
     return reply.status(statusCode).send({
       error: err instanceof Error ? err.message : 'Internal server error',
     });

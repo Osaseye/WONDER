@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
+import { enforceRateLimit } from '../../config/limits.js';
 
 const ttsSchema = z.object({
   script: z.string().min(1).max(5000),
@@ -118,6 +119,7 @@ export async function voiceRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'voice', user.id, user.email)) return;
     const referenceR2Key = await resolveVoiceReferenceR2Key(
       getSupabaseAdmin(),
       parsed.data.voiceId,
@@ -127,6 +129,7 @@ export async function voiceRoutes(app: FastifyInstance) {
     const { title, ...ttsData } = parsed.data;
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_tts',
       inputPayload: {
@@ -146,6 +149,7 @@ export async function voiceRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'voice', user.id, user.email)) return;
     const supabase = getSupabaseAdmin();
     const referenceR2Key = await resolveAssetR2Key(
       supabase,
@@ -222,6 +226,7 @@ export async function voiceRoutes(app: FastifyInstance) {
 
       const job = await createAndDispatchJob({
         userId: user.id,
+        userEmail: user.email,
         type: 'voice_clone',
         inputPayload: {
           ...parsed.data,
@@ -237,6 +242,7 @@ export async function voiceRoutes(app: FastifyInstance) {
 
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       type: 'voice_clone',
       inputPayload: {
         ...parsed.data,
@@ -253,6 +259,7 @@ export async function voiceRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'voice', user.id, user.email)) return;
     const supabase = getSupabaseAdmin();
     const [sourceR2Key, targetReferenceR2Key] = await Promise.all([
       resolveAssetR2Key(supabase, parsed.data.sourceAssetId, user.id),
@@ -262,6 +269,7 @@ export async function voiceRoutes(app: FastifyInstance) {
     const { title, ...convertData } = parsed.data;
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       projectId: parsed.data.projectId ?? null,
       type: 'voice_convert',
       inputPayload: {

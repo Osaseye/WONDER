@@ -1,4 +1,9 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env, isR2Configured } from '../config/env.js';
 
@@ -63,4 +68,15 @@ export async function createPresignedDownloadUrl(
     Key: key,
   });
   return getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+}
+
+export async function deleteR2Object(key: string): Promise<void> {
+  if (!isR2Configured || !key) return;
+  const client = getR2Client();
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: env.R2_BUCKET,
+      Key: key,
+    })
+  );
 }

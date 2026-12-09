@@ -5,8 +5,15 @@ import {
   buildR2Key,
   createPresignedDownloadUrl,
   createPresignedUploadUrl,
+  deleteR2Object,
 } from '../../services/r2.js';
 import { isR2Configured } from '../../config/env.js';
+import {
+  enforceRateLimit,
+  getPlanStorageQuotaBytes,
+  isAdminEmail,
+  MAX_UPLOAD_SIZE_BYTES,
+} from '../../config/limits.js';
 import { requireAuth } from '../auth/middleware.js';
 
 const uploadUrlSchema = z.object({
@@ -46,6 +53,41 @@ export async function assetRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'upload', user.id, user.email)) return;
+
+    const admin = isAdminEmail(user.email);
+    const maxSingleBytes = MAX_UPLOAD_SIZE_BYTES[parsed.data.kind];
+    if (!admin && parsed.data.sizeBytes > maxSingleBytes) {
+      return reply.status(413).send({
+        error: `File exceeds the ${Math.round(maxSingleBytes / (1024 * 1024))} MB limit for ${parsed.data.kind} uploads.`,
+        code: 'FILE_TOO_LARGE',
+        maxBytes: maxSingleBytes,
+      });
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (supabase && !admin) {
+      const [profileRes, usageRes] = await Promise.all([
+        supabase.from('profiles').select('tier').eq('id', user.id).maybeSingle(),
+        supabase.from('assets').select('size_bytes').eq('user_id', user.id),
+      ]);
+      const tier = (profileRes.data?.tier as string | undefined) ?? 'starter';
+      const quotaBytes = getPlanStorageQuotaBytes(tier);
+      const usedBytes = (usageRes.data ?? []).reduce(
+        (sum, row) => sum + (Number(row.size_bytes) || 0),
+        0
+      );
+      if (usedBytes + parsed.data.sizeBytes > quotaBytes) {
+        return reply.status(413).send({
+          error: `Storage quota reached for your ${tier} plan (${Math.round(quotaBytes / (1024 * 1024))} MB). Delete old media in Library or upgrade your plan.`,
+          code: 'STORAGE_QUOTA_EXCEEDED',
+          usedBytes,
+          quotaBytes,
+          tier,
+        });
+      }
+    }
+
     const key = buildR2Key(user.id, parsed.data.originStudio, parsed.data.filename);
     const signed = await createPresignedUploadUrl({
       key,
@@ -156,5 +198,74 @@ export async function assetRoutes(app: FastifyInstance) {
 
     const downloadUrl = await createPresignedDownloadUrl(data.r2_key, 3600);
     return { downloadUrl, name: data.name, mimeType: data.mime_type, expiresInSeconds: 3600 };
+  });
+
+  // 5. Storage quota & usage summary
+  app.get('/usage', { preHandler: [requireAuth] }, async (request) => {
+    const user = request.authUser!;
+    const admin = isAdminEmail(user.email);
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return {
+        usedBytes: 0,
+        quotaBytes: getPlanStorageQuotaBytes('starter'),
+        tier: 'starter',
+        isAdmin: admin,
+        assetCount: 0,
+      };
+    }
+
+    const [profileRes, assetsRes] = await Promise.all([
+      supabase.from('profiles').select('tier').eq('id', user.id).maybeSingle(),
+      supabase.from('assets').select('size_bytes').eq('user_id', user.id),
+    ]);
+    const tier = (profileRes.data?.tier as string | undefined) ?? 'starter';
+    const rows = assetsRes.data ?? [];
+    const usedBytes = rows.reduce((sum, row) => sum + (Number(row.size_bytes) || 0), 0);
+
+    return {
+      usedBytes,
+      quotaBytes: getPlanStorageQuotaBytes(tier),
+      tier,
+      isAdmin: admin,
+      assetCount: rows.length,
+    };
+  });
+
+  // 6. Delete owned asset from R2 and Supabase (frees storage quota)
+  app.delete('/:id', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { deleted: true, id, mode: 'dev-fallback' };
+    }
+
+    const { data: asset } = await supabase
+      .from('assets')
+      .select('id, r2_key')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (!asset) {
+      return reply.status(404).send({ error: 'Asset not found' });
+    }
+
+    if (asset.r2_key) {
+      await deleteR2Object(String(asset.r2_key)).catch(() => {});
+    }
+
+    const { error } = await supabase
+      .from('assets')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) {
+      return reply.status(500).send({ error: 'Failed to delete asset', details: error.message });
+    }
+
+    return { deleted: true, id };
   });
 }

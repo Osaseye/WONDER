@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getSupabaseAdmin } from '../../db/supabase.js';
 import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
+import { enforceRateLimit } from '../../config/limits.js';
 
 const visualGenerateSchema = z.object({
   scope: z.enum(['face', 'body']).default('face'),
@@ -23,6 +24,7 @@ export async function visualRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    if (!enforceRateLimit(reply, 'visual', user.id, user.email)) return;
     const jobType = parsed.data.scope === 'body' ? 'visual_body' : 'visual_face';
 
     // Resolve uploaded asset UUIDs to their Cloudflare R2 object keys for Modal GPU workers
@@ -47,6 +49,7 @@ export async function visualRoutes(app: FastifyInstance) {
 
     const job = await createAndDispatchJob({
       userId: user.id,
+      userEmail: user.email,
       projectId: parsed.data.projectId ?? null,
       type: jobType,
       inputPayload: {

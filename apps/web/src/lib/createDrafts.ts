@@ -8,6 +8,7 @@ import type {
   V2LayoutMode,
   VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
+import { wonderApi } from '@/services/api';
 
 export interface StudioProjectDraft {
   id: string;
@@ -133,6 +134,139 @@ export function renameCreateDraft(draftId: string, nextTitle: string): StudioPro
 export function deleteCreateDraft(draftId: string): StudioProjectDraft[] {
   const next = loadCreateDrafts().filter((d) => d.id !== draftId);
   persistDrafts(next);
+  return next;
+}
+
+function buildSanitizedDraft(draft: StudioProjectDraft): StudioProjectDraft {
+  return {
+    ...draft,
+    title: draft.title.trim() || 'Untitled Project',
+    updatedAt: new Date().toISOString(),
+    v1Segments: draft.v1Segments.map(sanitizeVideoForStorage),
+    v2Segments: draft.v2Segments.map(sanitizeVideoForStorage),
+    a1Segments: draft.a1Segments.map(sanitizeSegmentForStorage),
+    a2Segments: draft.a2Segments.map(sanitizeSegmentForStorage),
+    thumbnailUrl:
+      draft.thumbnailUrl && !draft.thumbnailUrl.startsWith('blob:')
+        ? draft.thumbnailUrl
+        : null,
+  };
+}
+
+/**
+ * Pull saved Creative Studio drafts from Supabase `projects` table and merge with local cache
+ * so drafts follow the user across desktop and mobile.
+ */
+export async function syncDraftsFromCloud(): Promise<StudioProjectDraft[]> {
+  const local = loadCreateDrafts();
+  try {
+    const res = await wonderApi.listProjects();
+    const remoteDrafts: StudioProjectDraft[] = [];
+
+    for (const proj of res.projects ?? []) {
+      const tl = proj.timeline as { createDraftV1?: StudioProjectDraft } | null | undefined;
+      if (tl && tl.createDraftV1 && typeof tl.createDraftV1 === 'object') {
+        const d = tl.createDraftV1;
+        remoteDrafts.push({
+          ...d,
+          id: d.id || `cloud-${proj.id}`,
+          cloudProjectId: proj.id,
+          title: proj.title || d.title || 'Untitled Project',
+          updatedAt: proj.updated_at || d.updatedAt || new Date().toISOString(),
+        });
+      }
+    }
+
+    if (remoteDrafts.length === 0) return local;
+
+    const mergedByKey = new Map<string, StudioProjectDraft>();
+    for (const d of local) {
+      mergedByKey.set(d.cloudProjectId || d.id, d);
+    }
+    for (const rd of remoteDrafts) {
+      const key = rd.cloudProjectId || rd.id;
+      const existing = mergedByKey.get(key);
+      if (!existing || Date.parse(rd.updatedAt || '0') >= Date.parse(existing.updatedAt || '0')) {
+        mergedByKey.set(key, rd);
+      }
+    }
+
+    const merged = Array.from(mergedByKey.values()).sort(
+      (a, b) => Date.parse(b.updatedAt || '0') - Date.parse(a.updatedAt || '0')
+    );
+    persistDrafts(merged);
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export async function saveCreateDraftCloud(
+  draft: StudioProjectDraft
+): Promise<{ drafts: StudioProjectDraft[]; cloudProjectId: string | null; synced: boolean }> {
+  const sanitized = buildSanitizedDraft(draft);
+  let nextLocal = saveCreateDraft(sanitized);
+
+  try {
+    let cloudId = sanitized.cloudProjectId ?? null;
+    if (cloudId) {
+      await wonderApi.updateProject(cloudId, {
+        title: sanitized.title,
+        timeline: { createDraftV1: sanitized },
+      });
+    } else {
+      const created = await wonderApi.createProject({
+        title: sanitized.title,
+        timeline: { createDraftV1: sanitized },
+      });
+      cloudId = created.project?.id ?? null;
+    }
+
+    if (cloudId) {
+      const withCloud: StudioProjectDraft = { ...sanitized, cloudProjectId: cloudId };
+      nextLocal = saveCreateDraft(withCloud);
+      return { drafts: nextLocal, cloudProjectId: cloudId, synced: true };
+    }
+  } catch {
+    // Keep local draft saved even when offline
+  }
+
+  return { drafts: nextLocal, cloudProjectId: sanitized.cloudProjectId ?? null, synced: false };
+}
+
+export async function renameCreateDraftCloud(
+  draftId: string,
+  nextTitle: string
+): Promise<StudioProjectDraft[]> {
+  const cleanTitle = nextTitle.trim();
+  if (!cleanTitle) return loadCreateDrafts();
+  const target = loadCreateDrafts().find((d) => d.id === draftId);
+  const next = renameCreateDraft(draftId, cleanTitle);
+
+  if (target?.cloudProjectId) {
+    try {
+      const updated = next.find((d) => d.id === draftId);
+      await wonderApi.updateProject(target.cloudProjectId, {
+        title: cleanTitle,
+        ...(updated ? { timeline: { createDraftV1: updated } } : {}),
+      });
+    } catch {
+      // Local rename still succeeded
+    }
+  }
+  return next;
+}
+
+export async function deleteCreateDraftCloud(draftId: string): Promise<StudioProjectDraft[]> {
+  const target = loadCreateDrafts().find((d) => d.id === draftId);
+  const next = deleteCreateDraft(draftId);
+  if (target?.cloudProjectId) {
+    try {
+      await wonderApi.deleteProject(target.cloudProjectId);
+    } catch {
+      // Ignore network failure on remote delete
+    }
+  }
   return next;
 }
 
