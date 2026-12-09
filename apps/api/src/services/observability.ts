@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/node';
+
 interface AlertMeta {
   [key: string]: unknown;
 }
@@ -5,21 +7,17 @@ interface AlertMeta {
 const ALERT_WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL?.trim() || '';
 const SENTRY_DSN = process.env.SENTRY_DSN?.trim() || '';
 
-function parseSentryDsn(dsn: string): { storeUrl: string; authHeader: string } | null {
-  try {
-    const url = new URL(dsn);
-    const publicKey = url.username;
-    const projectId = url.pathname.replace(/^\/+/, '');
-    if (!publicKey || !projectId) return null;
-    const storeUrl = `${url.protocol}//${url.host}/api/${projectId}/store/`;
-    const authHeader = `Sentry sentry_version=7, sentry_key=${publicKey}, sentry_client=wonder-api/1.0`;
-    return { storeUrl, authHeader };
-  } catch {
-    return null;
-  }
-}
+let sentryInitialized = false;
 
-const parsedSentry = SENTRY_DSN ? parseSentryDsn(SENTRY_DSN) : null;
+export function initApiObservability(): void {
+  if (sentryInitialized || !SENTRY_DSN) return;
+  sentryInitialized = true;
+  Sentry.init({
+    dsn: SENTRY_DSN,
+    environment: process.env.NODE_ENV ?? 'production',
+    tracesSampleRate: 0.2,
+  });
+}
 
 async function postJsonFireAndForget(
   url: string,
@@ -43,8 +41,8 @@ export function reportServerError(
   err: unknown,
   meta: AlertMeta = {}
 ): void {
+  initApiObservability();
   const message = err instanceof Error ? err.message : String(err);
-  const stack = err instanceof Error ? err.stack : undefined;
   const payload = {
     level: 'error',
     service: 'wonder-api',
@@ -56,26 +54,20 @@ export function reportServerError(
 
   console.error('[WONDER_OBSERVABILITY]', JSON.stringify(payload));
 
+  if (SENTRY_DSN) {
+    if (err instanceof Error) {
+      Sentry.captureException(err, { tags: { context }, extra: meta });
+    } else {
+      Sentry.captureMessage(message, { level: 'error', tags: { context }, extra: meta });
+    }
+    void Sentry.flush(1500).catch(() => {});
+  }
+
   if (ALERT_WEBHOOK_URL) {
     void postJsonFireAndForget(ALERT_WEBHOOK_URL, {
       content: `**[WONDER API Error]** \`${context}\`: ${message}`,
       ...payload,
     });
-  }
-
-  if (parsedSentry) {
-    void postJsonFireAndForget(
-      parsedSentry.storeUrl,
-      {
-        level: 'error',
-        platform: 'node',
-        logger: context,
-        message,
-        extra: { ...meta, stack },
-        environment: process.env.NODE_ENV ?? 'production',
-      },
-      { 'X-Sentry-Auth': parsedSentry.authHeader }
-    );
   }
 }
 
@@ -83,6 +75,7 @@ export function reportGpuAlert(
   event: string,
   meta: AlertMeta = {}
 ): void {
+  initApiObservability();
   const payload = {
     level: 'warn',
     service: 'wonder-gpu-alert',
@@ -92,6 +85,15 @@ export function reportGpuAlert(
   };
 
   console.warn('[WONDER_GPU_ALERT]', JSON.stringify(payload));
+
+  if (SENTRY_DSN) {
+    Sentry.captureMessage(`[GPU Alert] ${event}`, {
+      level: 'warning',
+      tags: { event, category: 'gpu-alert' },
+      extra: meta,
+    });
+    void Sentry.flush(1500).catch(() => {});
+  }
 
   if (ALERT_WEBHOOK_URL) {
     void postJsonFireAndForget(ALERT_WEBHOOK_URL, {

@@ -17,9 +17,13 @@ import {
   InsufficientTokensError,
   TooManyActiveJobsError,
 } from './modules/jobs/service.js';
-import { reportServerError } from './services/observability.js';
+import {
+  initApiObservability,
+  reportServerError,
+} from './services/observability.js';
 
 export async function buildApp() {
+  initApiObservability();
   const app = Fastify({
     logger: true,
   });
