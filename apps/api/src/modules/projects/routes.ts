@@ -18,6 +18,80 @@ function cleanOptionalString(val: string | null | undefined): string | undefined
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const FORBIDDEN_ASSET_KEY_ERROR = {
+  error: 'Asset key does not belong to your account.',
+  code: 'FORBIDDEN_ASSET_KEY',
+} as const;
+
+const FORBIDDEN_MEDIA_URL_ERROR = {
+  error: 'Media URL does not belong to your account.',
+  code: 'FORBIDDEN_MEDIA_URL',
+} as const;
+
+function isOwnedR2Key(r2Key: string, userId: string): boolean {
+  if (!userId) return false;
+  const prefix = `users/${userId}/`;
+  if (!r2Key.startsWith(prefix)) return false;
+  return !r2Key.split('/').includes('..');
+}
+
+function isOwnedR2MediaUrl(rawUrl: string, userId: string): boolean {
+  if (!userId) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  let hostMatchesR2 = false;
+  if (env.R2_PUBLIC_BASE_URL) {
+    try {
+      const publicBase = new URL(env.R2_PUBLIC_BASE_URL);
+      if (parsed.origin === publicBase.origin) {
+        const basePath = publicBase.pathname.replace(/\/+$/, '');
+        if (!basePath || parsed.pathname === basePath || parsed.pathname.startsWith(`${basePath}/`)) {
+          hostMatchesR2 = true;
+        }
+      }
+    } catch {
+      // Ignore malformed R2_PUBLIC_BASE_URL config
+    }
+  }
+
+  if (
+    !hostMatchesR2 &&
+    parsed.protocol === 'https:' &&
+    (parsed.hostname === 'r2.cloudflarestorage.com' ||
+      parsed.hostname.endsWith('.r2.cloudflarestorage.com'))
+  ) {
+    hostMatchesR2 = true;
+  }
+
+  if (!hostMatchesR2) return false;
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return false;
+  }
+
+  if (decodedPath.split('/').includes('..')) return false;
+  return decodedPath.includes(`/users/${userId}/`);
+}
+
+function validateOwnedMediaUrl(
+  rawUrl: string | null | undefined,
+  userId: string
+): { ok: true; url?: string } | { ok: false } {
+  const cleaned = cleanOptionalString(rawUrl);
+  if (!cleaned) return { ok: true, url: undefined };
+  if (cleaned.startsWith('blob:')) return { ok: true, url: undefined };
+  if (!isOwnedR2MediaUrl(cleaned, userId)) return { ok: false };
+  return { ok: true, url: cleaned };
+}
+
 /**
  * Batch-resolve owned asset UUIDs in `public.assets` to their Cloudflare R2 object keys.
  */
@@ -273,14 +347,26 @@ export async function projectRoutes(app: FastifyInstance) {
     const audioAssetId = cleanOptionalString(parsed.data.audioAssetId);
     const videoAssetId = cleanOptionalString(parsed.data.videoAssetId);
 
-    const audioR2Key =
-      cleanOptionalString(parsed.data.audioR2Key) ??
-      (audioAssetId ? keyMap.get(audioAssetId) : undefined);
-    const videoR2Key =
-      cleanOptionalString(parsed.data.videoR2Key) ??
-      (videoAssetId ? keyMap.get(videoAssetId) : undefined);
-    const audioUrl = cleanOptionalString(parsed.data.audioUrl);
-    const videoUrl = cleanOptionalString(parsed.data.videoUrl);
+    const directAudioR2Key = cleanOptionalString(parsed.data.audioR2Key);
+    const directVideoR2Key = cleanOptionalString(parsed.data.videoR2Key);
+
+    if (
+      (directAudioR2Key && !isOwnedR2Key(directAudioR2Key, user.id)) ||
+      (directVideoR2Key && !isOwnedR2Key(directVideoR2Key, user.id))
+    ) {
+      return reply.status(403).send(FORBIDDEN_ASSET_KEY_ERROR);
+    }
+
+    const audioUrlCheck = validateOwnedMediaUrl(parsed.data.audioUrl, user.id);
+    const videoUrlCheck = validateOwnedMediaUrl(parsed.data.videoUrl, user.id);
+    if (!audioUrlCheck.ok || !videoUrlCheck.ok) {
+      return reply.status(403).send(FORBIDDEN_MEDIA_URL_ERROR);
+    }
+
+    const audioR2Key = directAudioR2Key ?? (audioAssetId ? keyMap.get(audioAssetId) : undefined);
+    const videoR2Key = directVideoR2Key ?? (videoAssetId ? keyMap.get(videoAssetId) : undefined);
+    const audioUrl = audioUrlCheck.url;
+    const videoUrl = videoUrlCheck.url;
 
     const modalBaseUrl = env.MODAL_CREATE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
     const hasMediaSource = Boolean(audioR2Key || audioUrl || videoR2Key || videoUrl);
@@ -424,14 +510,26 @@ export async function projectRoutes(app: FastifyInstance) {
       audioAssetId,
     ]);
 
-    const videoR2Key =
-      cleanOptionalString(parsed.data.videoR2Key) ??
-      (videoAssetId ? keyMap.get(videoAssetId) : undefined);
-    const audioR2Key =
-      cleanOptionalString(parsed.data.audioR2Key) ??
-      (audioAssetId ? keyMap.get(audioAssetId) : undefined);
-    const videoUrl = cleanOptionalString(parsed.data.videoUrl);
-    const audioUrl = cleanOptionalString(parsed.data.audioUrl);
+    const directVideoR2Key = cleanOptionalString(parsed.data.videoR2Key);
+    const directAudioR2Key = cleanOptionalString(parsed.data.audioR2Key);
+
+    if (
+      (directVideoR2Key && !isOwnedR2Key(directVideoR2Key, user.id)) ||
+      (directAudioR2Key && !isOwnedR2Key(directAudioR2Key, user.id))
+    ) {
+      return reply.status(403).send(FORBIDDEN_ASSET_KEY_ERROR);
+    }
+
+    const videoUrlCheck = validateOwnedMediaUrl(parsed.data.videoUrl, user.id);
+    const audioUrlCheck = validateOwnedMediaUrl(parsed.data.audioUrl, user.id);
+    if (!videoUrlCheck.ok || !audioUrlCheck.ok) {
+      return reply.status(403).send(FORBIDDEN_MEDIA_URL_ERROR);
+    }
+
+    const videoR2Key = directVideoR2Key ?? (videoAssetId ? keyMap.get(videoAssetId) : undefined);
+    const audioR2Key = directAudioR2Key ?? (audioAssetId ? keyMap.get(audioAssetId) : undefined);
+    const videoUrl = videoUrlCheck.url;
+    const audioUrl = audioUrlCheck.url;
 
     const job = await createAndDispatchJob({
       userId: user.id,
@@ -470,6 +568,38 @@ export async function projectRoutes(app: FastifyInstance) {
     const supabase = getSupabaseAdmin();
     const data = parsed.data;
 
+    // Validate all directly supplied R2 keys and remote URLs before resolving assets or dispatching
+    const allSegments = [
+      ...data.v1Segments,
+      ...data.v2Segments,
+      ...data.a1Segments,
+      ...data.a2Segments,
+    ];
+
+    const directVideoR2Keys = (data.videoR2Keys ?? [])
+      .map((k) => cleanOptionalString(k))
+      .filter((k): k is string => Boolean(k));
+    const directAudioR2Keys = (data.audioR2Keys ?? [])
+      .map((k) => cleanOptionalString(k))
+      .filter((k): k is string => Boolean(k));
+
+    for (const key of [...directVideoR2Keys, ...directAudioR2Keys]) {
+      if (!isOwnedR2Key(key, user.id)) {
+        return reply.status(403).send(FORBIDDEN_ASSET_KEY_ERROR);
+      }
+    }
+
+    for (const seg of allSegments) {
+      const directSegKey = cleanOptionalString(seg.r2Key);
+      if (directSegKey && !isOwnedR2Key(directSegKey, user.id)) {
+        return reply.status(403).send(FORBIDDEN_ASSET_KEY_ERROR);
+      }
+      const urlCheck = validateOwnedMediaUrl(seg.sourceUrl, user.id);
+      if (!urlCheck.ok) {
+        return reply.status(403).send(FORBIDDEN_MEDIA_URL_ERROR);
+      }
+    }
+
     const allSegmentAssetIds: Array<string | null | undefined> = [
       ...data.v1Segments.map((s) => s.assetId),
       ...data.v2Segments.map((s) => s.assetId),
@@ -484,9 +614,19 @@ export async function projectRoutes(app: FastifyInstance) {
     const resolveVideoSeg = (seg: z.infer<typeof videoSegmentSchema>) => {
       const assetId = cleanOptionalString(seg.assetId);
       const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
-      const sourceUrl = cleanOptionalString(seg.sourceUrl);
-      const { thumbnails: _omitThumbs, ...rest } = seg as Record<string, unknown>;
+      const urlCheck = validateOwnedMediaUrl(seg.sourceUrl, user.id);
+      const sourceUrl = urlCheck.ok ? urlCheck.url : undefined;
+      const {
+        thumbnails: _omitThumbs,
+        assetId: _omitAssetId,
+        r2Key: _omitR2Key,
+        sourceUrl: _omitSourceUrl,
+        ...rest
+      } = seg as Record<string, unknown>;
       void _omitThumbs;
+      void _omitAssetId;
+      void _omitR2Key;
+      void _omitSourceUrl;
       return {
         ...rest,
         ...(assetId ? { assetId } : {}),
@@ -498,9 +638,19 @@ export async function projectRoutes(app: FastifyInstance) {
     const resolveAudioSeg = (seg: z.infer<typeof audioSegmentSchema>) => {
       const assetId = cleanOptionalString(seg.assetId);
       const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
-      const sourceUrl = cleanOptionalString(seg.sourceUrl);
-      const { waveformPeaks: _omitPeaks, ...rest } = seg as Record<string, unknown>;
+      const urlCheck = validateOwnedMediaUrl(seg.sourceUrl, user.id);
+      const sourceUrl = urlCheck.ok ? urlCheck.url : undefined;
+      const {
+        waveformPeaks: _omitPeaks,
+        assetId: _omitAssetId,
+        r2Key: _omitR2Key,
+        sourceUrl: _omitSourceUrl,
+        ...rest
+      } = seg as Record<string, unknown>;
       void _omitPeaks;
+      void _omitAssetId;
+      void _omitR2Key;
+      void _omitSourceUrl;
       return {
         ...rest,
         ...(assetId ? { assetId } : {}),
@@ -515,13 +665,13 @@ export async function projectRoutes(app: FastifyInstance) {
     const a2Segments = data.a2Segments.map(resolveAudioSeg);
 
     const legacyVideoR2Keys = [
-      ...(data.videoR2Keys ?? []),
+      ...directVideoR2Keys,
       ...(data.videoAssetIds ?? [])
         .map((aid) => keyMap.get(aid))
         .filter((k): k is string => Boolean(k)),
     ];
     const legacyAudioR2Keys = [
-      ...(data.audioR2Keys ?? []),
+      ...directAudioR2Keys,
       ...(data.audioAssetIds ?? [])
         .map((aid) => keyMap.get(aid))
         .filter((k): k is string => Boolean(k)),

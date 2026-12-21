@@ -1,12 +1,45 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeSlash, ArrowRight } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
 import { getSupabaseClient } from '@/lib/supabase';
 
+function isSafeInternalPath(path: unknown): path is string {
+  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//');
+}
+
+function resolveNextPath(search: string, state: unknown): string {
+  const params = new URLSearchParams(search);
+  const nextParam = params.get('next');
+  if (isSafeInternalPath(nextParam)) {
+    return nextParam;
+  }
+
+  if (state && typeof state === 'object' && 'from' in state) {
+    const from = (state as { from?: unknown }).from;
+    if (isSafeInternalPath(from)) {
+      return from;
+    }
+    if (from && typeof from === 'object' && 'pathname' in from) {
+      const loc = from as { pathname?: unknown; search?: unknown; hash?: unknown };
+      if (typeof loc.pathname === 'string') {
+        const combined = `${loc.pathname}${typeof loc.search === 'string' ? loc.search : ''}${typeof loc.hash === 'string' ? loc.hash : ''}`;
+        if (isSafeInternalPath(combined)) {
+          return combined;
+        }
+      }
+    }
+  }
+
+  return '/studio';
+}
+
 export const SignInPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const nextPath = resolveNextPath(location.search, location.state);
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -15,7 +48,8 @@ export const SignInPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !email.includes('@')) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setError('Enter a valid email address.');
       return;
     }
@@ -25,49 +59,55 @@ export const SignInPage: React.FC = () => {
     }
 
     setError(null);
-    setSubmitting(true);
     const supabase = getSupabaseClient();
-    if (supabase) {
+    if (!supabase) {
+      setError('Authentication service is unavailable. Please try again later.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
       const { error: authErr } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
+        email: trimmedEmail,
         password,
       });
-      setSubmitting(false);
       if (authErr) {
         setError(authErr.message);
         return;
       }
       toast.success('Signed in to WONDER', {
-        description: `Welcome back, ${email.trim()}.`,
+        description: `Welcome back, ${trimmedEmail}.`,
       });
-      navigate('/studio');
-      return;
-    }
-
-    window.setTimeout(() => {
+      navigate(nextPath, { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+    } finally {
       setSubmitting(false);
-      toast.success('Signed in to WONDER', {
-        description: `Welcome back, ${email.trim()}.`,
-      });
-      navigate('/studio');
-    }, 550);
+    }
   };
 
   const handleGoogleSignIn = async () => {
+    setError(null);
     const supabase = getSupabaseClient();
-    if (supabase) {
-      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: `${window.location.origin}/studio` },
-      });
-      if (oauthErr) {
-        toast.error('Google Sign-In unavailable', { description: oauthErr.message });
-      }
+    if (!supabase) {
+      setError('Authentication service is unavailable. Please try again later.');
       return;
     }
-    toast.info('Google Sign-In', {
-      description: 'Redirecting to Google authentication...',
-    });
+
+    try {
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}${nextPath}` },
+      });
+      if (oauthErr) {
+        setError(oauthErr.message);
+        toast.error('Google Sign-In unavailable', { description: oauthErr.message });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Google Sign-In unavailable.';
+      setError(message);
+      toast.error('Google Sign-In unavailable', { description: message });
+    }
   };
 
   return (

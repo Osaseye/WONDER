@@ -71,6 +71,16 @@ type EngineTab = 'voice' | 'visual' | 'create';
 type VoiceMode = 'tts' | 'clone' | 'convert';
 type OpenSheet = 'none' | 'voice' | 'settings';
 
+type StudioLocationState = {
+  initialStudio?: EngineTab;
+  pendingVoiceClone?: {
+    name: string;
+    accent: string;
+    file: File;
+    consentConfirmed?: boolean;
+  };
+} | null;
+
 const MAX_CLONE_RECORD_SECONDS = 60;
 const HIDDEN_PRESETS_KEY = 'wonder_hidden_preset_voices';
 
@@ -147,7 +157,15 @@ export const StudioPage: React.FC = () => {
     [initialPrefs.defaultControlPresetId]
   );
 
-  const [engine, setEngine] = useState<EngineTab>('voice');
+  const initialLocationState = location.state as StudioLocationState;
+  const initialEngineFromState: EngineTab =
+    initialLocationState?.initialStudio === 'visual' ||
+    initialLocationState?.initialStudio === 'create' ||
+    initialLocationState?.initialStudio === 'voice'
+      ? initialLocationState.initialStudio
+      : 'voice';
+
+  const [engine, setEngine] = useState<EngineTab>(initialEngineFromState);
   const [mobileEngineOpen, setMobileEngineOpen] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('tts');
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -192,6 +210,7 @@ export const StudioPage: React.FC = () => {
   const [cloneReady, setCloneReady] = useState(false);
   const [cloneFile, setCloneFile] = useState<string | null>(null);
   const [cloneFileObj, setCloneFileObj] = useState<File | null>(null);
+  const [cloneConsentChecked, setCloneConsentChecked] = useState(false);
   const cloneInputRef = useRef<HTMLInputElement | null>(null);
   const wavRecorderRef = useRef<WavRecorderSession | null>(null);
 
@@ -661,9 +680,15 @@ export const StudioPage: React.FC = () => {
   };
 
   const startBackgroundVoiceClone = useCallback(
-    (name: string, accent: string, fileToSave: File): boolean => {
+    (name: string, accent: string, fileToSave: File, consentConfirmed: boolean): boolean => {
       const cleanName = name.trim();
       if (!cleanName) return false;
+      if (consentConfirmed !== true) {
+        toast('Speaker consent required', {
+          description: 'Confirm you are the speaker or have explicit permission before cloning.',
+        });
+        return false;
+      }
 
       if (!consumeTokens(TOKEN_COSTS.voiceClone, `Voice Clone (${cleanName})`)) {
         return false;
@@ -689,7 +714,7 @@ export const StudioPage: React.FC = () => {
             name: cleanName,
             accent,
             referenceAssetId: asset.id,
-            consentConfirmed: true,
+            consentConfirmed,
           });
           jobDispatched = true;
           const { stepMessage } = await pollAudioJob(res.job.id, 'Voice cloning failed');
@@ -894,22 +919,33 @@ export const StudioPage: React.FC = () => {
   // Receive optional voice profile handoff from Onboarding Step 4 and save cleanly in the background
   useEffect(() => {
     if (onboardingCloneHandledRef.current) return;
-    const state = location.state as {
-      pendingVoiceClone?: { name: string; accent: string; file: File };
-    } | null;
+    const state = location.state as StudioLocationState;
     const pending = state?.pendingVoiceClone;
     if (!pending?.name || !pending?.file) return;
 
     onboardingCloneHandledRef.current = true;
     navigate('/studio', { replace: true, state: null });
+    if (pending.consentConfirmed !== true) {
+      toast('Speaker consent required', {
+        description: 'Confirm speaker consent in Voice Cloning before saving your voice profile.',
+      });
+      return;
+    }
     const pendingAccent =
       pending.accent || profile.languages?.[0] || 'Nigerian English';
     Promise.resolve().then(() => {
-      startBackgroundVoiceClone(pending.name, pendingAccent, pending.file);
+      startBackgroundVoiceClone(pending.name, pendingAccent, pending.file, true);
     });
   }, [location.state, navigate, profile.languages, startBackgroundVoiceClone]);
 
   const handleSaveClone = async () => {
+    if (!cloneConsentChecked) {
+      toast('Speaker consent required', {
+        description: 'Confirm you are the speaker or have explicit permission before cloning.',
+      });
+      return;
+    }
+
     const name = cloneName.trim();
     if (!name) {
       toast('Name your voice profile', {
@@ -932,7 +968,7 @@ export const StudioPage: React.FC = () => {
     }
 
     const accent = profile.languages?.[0] ?? 'Nigerian English';
-    if (!startBackgroundVoiceClone(name, accent, fileToSave)) {
+    if (!startBackgroundVoiceClone(name, accent, fileToSave, cloneConsentChecked)) {
       return;
     }
 
@@ -942,6 +978,7 @@ export const StudioPage: React.FC = () => {
     setCloneFile(null);
     setCloneFileObj(null);
     setCloneSeconds(0);
+    setCloneConsentChecked(false);
     setVoiceMode('tts');
   };
 
@@ -1391,7 +1428,7 @@ export const StudioPage: React.FC = () => {
                 <div>
                   <div className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted mb-1.5">
                     <ShieldCheck weight="fill" className="w-3.5 h-3.5 text-ink" />
-                    <span>Consent Verified</span>
+                    <span>{cloneConsentChecked ? 'Consent Confirmed' : 'Speaker Consent Required'}</span>
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-ink mb-1">
                     Clone a voice profile.
@@ -1505,11 +1542,28 @@ export const StudioPage: React.FC = () => {
                   </div>
                 )}
 
+                <label
+                  htmlFor="clone-speaker-consent"
+                  className="flex items-start gap-3 py-3 border-y border-line cursor-pointer select-none"
+                >
+                  <input
+                    id="clone-speaker-consent"
+                    type="checkbox"
+                    checked={cloneConsentChecked}
+                    onChange={(e) => setCloneConsentChecked(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#0A0A0B] rounded cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs sm:text-sm text-ink leading-relaxed">
+                    I confirm I am the speaker or have explicit permission to clone this voice.
+                  </span>
+                </label>
+
                 <div>
                   <button
                     type="button"
+                    disabled={!cloneConsentChecked}
                     onClick={handleSaveClone}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors tactile-press"
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors tactile-press"
                   >
                     {`Save Voice Profile · ${TOKEN_COSTS.voiceClone} tokens`}
                   </button>

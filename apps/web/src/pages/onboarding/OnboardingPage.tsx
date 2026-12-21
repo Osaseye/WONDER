@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import { wonderApi } from '@/services/api';
+import { TOKEN_COSTS } from '@/data/billingConfig';
 import { getScopedStorageKey } from '@/lib/accountStorage';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
 
@@ -29,7 +30,8 @@ const GOALS = [
   'Text-to-Speech',
   'Voice Cloning',
   'Voice Conversion',
-  'Visual & Video Early Access',
+  'Visual Studio',
+  'Create & Video Editing',
 ] as const;
 
 const LANGUAGES = [
@@ -51,6 +53,16 @@ const TONES = [
 
 const TOTAL_STEPS = 4;
 const MAX_CLONE_RECORD_SECONDS = 60;
+const WELCOME_TOKENS = 50;
+
+type StudioEngine = 'voice' | 'visual' | 'create';
+
+function resolveInitialStudio(selectedGoals: string[]): StudioEngine {
+  const normalized = selectedGoals.map((g) => g.toLowerCase());
+  if (normalized.some((g) => g.includes('visual'))) return 'visual';
+  if (normalized.some((g) => g.includes('create') || g.includes('edit'))) return 'create';
+  return 'voice';
+}
 
 export const OnboardingPage: React.FC = () => {
   const navigate = useNavigate();
@@ -77,6 +89,7 @@ export const OnboardingPage: React.FC = () => {
   const [recordedClip, setRecordedClip] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [sampleFileObj, setSampleFileObj] = useState<File | null>(null);
+  const [sampleConsentChecked, setSampleConsentChecked] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wavRecorderRef = useRef<WavRecorderSession | null>(null);
@@ -127,6 +140,7 @@ export const OnboardingPage: React.FC = () => {
       setUploadedFileName(null);
       setSampleFileObj(null);
       setRecordedClip(false);
+      setSampleConsentChecked(false);
       setRecordSeconds(0);
       setRecording(true);
     } catch {
@@ -162,14 +176,25 @@ export const OnboardingPage: React.FC = () => {
     }
   };
 
+  const hasSampleReady = Boolean(sampleFileObj);
+  const remainingWelcomeTokens = Math.max(0, WELCOME_TOKENS - TOKEN_COSTS.voiceClone);
+
   const canProceed =
     (step === 1 && Boolean(role) && goals.length > 0) ||
     (step === 2 && languages.length > 0 && Boolean(tone)) ||
     (step === 3 && consentClones && consentWatermark) ||
-    step === 4;
+    (step === 4 && (!hasSampleReady || sampleConsentChecked));
 
   const finishOnboarding = async (skippedSample = false) => {
     if (finishing) return;
+
+    if (!skippedSample && sampleFileObj && !sampleConsentChecked) {
+      toast('Speaker consent required', {
+        description: 'Confirm you are the speaker or have explicit permission before cloning.',
+      });
+      return;
+    }
+
     setFinishing(true);
 
     let fileToClone: File | null = null;
@@ -189,13 +214,24 @@ export const OnboardingPage: React.FC = () => {
       }
     }
 
+    const initialStudio = resolveInitialStudio(goals);
+    const studioLabel =
+      initialStudio === 'visual'
+        ? 'Visual Studio'
+        : initialStudio === 'create'
+          ? 'Create Studio'
+          : 'Voice Studio';
+
     const profile = {
       role,
       goals,
       languages,
       tone,
-      consentAcceptedAt: !skippedSample && Boolean(fileToClone) ? new Date().toISOString() : null,
-      hasVoiceSample: !skippedSample && Boolean(fileToClone),
+      consentAcceptedAt:
+        !skippedSample && Boolean(fileToClone) && sampleConsentChecked
+          ? new Date().toISOString()
+          : null,
+      hasVoiceSample: !skippedSample && Boolean(fileToClone) && sampleConsentChecked,
       uploadedFileName: skippedSample ? null : (fileToClone?.name ?? uploadedFileName),
     };
 
@@ -219,16 +255,18 @@ export const OnboardingPage: React.FC = () => {
         // Non-blocking fallback when browsing without an active session
       });
 
-    if (!skippedSample && fileToClone) {
+    if (!skippedSample && fileToClone && sampleConsentChecked) {
       toast.success('Workspace ready', {
-        description: 'Your Voice Studio defaults are set — saving your voice profile now.',
+        description: `Opening ${studioLabel} — saving your voice profile (${TOKEN_COSTS.voiceClone} tokens).`,
       });
       navigate('/studio', {
         state: {
+          initialStudio,
           pendingVoiceClone: {
             name: voiceName.trim() || 'My Voice',
             accent: languages[0] ?? 'Nigerian English',
             file: fileToClone,
+            consentConfirmed: true,
           },
         },
       });
@@ -236,9 +274,13 @@ export const OnboardingPage: React.FC = () => {
     }
 
     toast.success('Workspace ready', {
-      description: 'Your Voice Studio defaults have been configured.',
+      description: `Opening ${studioLabel} with your configured defaults.`,
     });
-    navigate('/studio');
+    navigate('/studio', {
+      state: {
+        initialStudio,
+      },
+    });
   };
 
   const handleNext = () => {
@@ -510,13 +552,13 @@ export const OnboardingPage: React.FC = () => {
               >
                 <div>
                   <div className="font-mono text-xs uppercase tracking-[0.14em] text-ink-muted mb-2">
-                    Optional · 10–30 Seconds
+                    Optional · 10–30 Seconds · {TOKEN_COSTS.voiceClone} Tokens ({WELCOME_TOKENS} Welcome Tokens Included)
                   </div>
                   <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.035em] text-ink leading-tight mb-1.5">
                     Create your personal voice profile.
                   </h1>
                   <p className="text-sm text-ink-secondary">
-                    Record a clear sample (10–30s recommended, up to 60s) or upload clean studio audio. You can also skip and do this anytime in Voice Studio.
+                    Record a clear sample (10–30s recommended, up to 60s) or upload clean studio audio. Cloning uses {TOKEN_COSTS.voiceClone} of your {WELCOME_TOKENS} welcome tokens, or you can continue without cloning for free.
                   </p>
                 </div>
 
@@ -593,6 +635,7 @@ export const OnboardingPage: React.FC = () => {
                         setRecordedClip(false);
                         setUploadedFileName(file.name);
                         setSampleFileObj(file);
+                        setSampleConsentChecked(false);
                       }
                     }}
                   />
@@ -608,7 +651,7 @@ export const OnboardingPage: React.FC = () => {
                 </div>
 
                 {(recordedClip || uploadedFileName) && (
-                  <div className="py-3 border-y border-line space-y-2.5 text-xs">
+                  <div className="py-3 border-y border-line space-y-3 text-xs">
                     <div className="flex items-center justify-between gap-3">
                       <span className="inline-flex items-center gap-2 font-medium text-ink truncate">
                         <Check weight="bold" className="w-3.5 h-3.5 shrink-0" />
@@ -623,6 +666,32 @@ export const OnboardingPage: React.FC = () => {
                     {samplePreviewUrl && (
                       <audio controls src={samplePreviewUrl} className="w-full h-9" />
                     )}
+                    <div className="pt-2.5 border-t border-line flex items-center justify-between gap-3">
+                      <span className="text-ink-secondary">
+                        Cloning uses{' '}
+                        <span className="font-mono font-semibold text-ink">
+                          {TOKEN_COSTS.voiceClone} tokens
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                        {remainingWelcomeTokens} of {WELCOME_TOKENS} welcome tokens left
+                      </span>
+                    </div>
+                    <label
+                      htmlFor="onboarding-sample-consent"
+                      className="pt-2.5 border-t border-line flex items-start gap-3 cursor-pointer select-none"
+                    >
+                      <input
+                        id="onboarding-sample-consent"
+                        type="checkbox"
+                        checked={sampleConsentChecked}
+                        onChange={(e) => setSampleConsentChecked(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-[#0A0A0B] rounded cursor-pointer shrink-0"
+                      />
+                      <span className="text-xs text-ink leading-relaxed">
+                        I confirm I am the speaker or have explicit permission to clone this voice.
+                      </span>
+                    </label>
                   </div>
                 )}
               </motion.div>
@@ -654,29 +723,58 @@ export const OnboardingPage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-4">
-          {step === 4 && (
+        <div className="flex items-center gap-3 sm:gap-4">
+          {step === TOTAL_STEPS && hasSampleReady ? (
+            <>
+              <button
+                type="button"
+                disabled={finishing}
+                onClick={() => finishOnboarding(true)}
+                className="text-xs sm:text-sm font-medium text-ink-secondary hover:text-ink transition-colors disabled:opacity-40"
+              >
+                Continue without cloning
+              </button>
+
+              <button
+                type="button"
+                disabled={!sampleConsentChecked || finishing}
+                onClick={() => finishOnboarding(false)}
+                className="group inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+              >
+                <span>{`Save voice · ${TOKEN_COSTS.voiceClone} tokens`}</span>
+                <ArrowRight
+                  weight="bold"
+                  className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5"
+                />
+              </button>
+            </>
+          ) : step === TOTAL_STEPS ? (
             <button
               type="button"
+              disabled={finishing}
               onClick={() => finishOnboarding(true)}
-              className="text-sm font-medium text-ink-secondary hover:text-ink transition-colors"
+              className="group inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 text-white text-sm font-semibold transition-colors tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
             >
-              Skip for now
+              <span>Continue without cloning</span>
+              <ArrowRight
+                weight="bold"
+                className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5"
+              />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!canProceed || finishing}
+              onClick={handleNext}
+              className="group inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 text-white text-sm font-semibold transition-colors tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            >
+              <span>Continue</span>
+              <ArrowRight
+                weight="bold"
+                className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5"
+              />
             </button>
           )}
-
-          <button
-            type="button"
-            disabled={!canProceed || finishing}
-            onClick={handleNext}
-            className="group inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 text-white text-sm font-semibold transition-colors tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-          >
-            <span>{step === TOTAL_STEPS ? 'Open Voice Studio' : 'Continue'}</span>
-            <ArrowRight
-              weight="bold"
-              className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5"
-            />
-          </button>
         </div>
       </footer>
     </div>

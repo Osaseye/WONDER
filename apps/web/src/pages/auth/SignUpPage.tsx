@@ -15,15 +15,16 @@ export const SignUpPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const hasLength = password.length >= 8;
-  const hasNumber = /\d/.test(password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    if (!trimmedName) {
       setError('Enter your full name.');
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setError('Enter a valid email address.');
       return;
     }
@@ -33,35 +34,65 @@ export const SignUpPage: React.FC = () => {
     }
 
     setError(null);
-    setSubmitting(true);
     const supabase = getSupabaseClient();
-    if (supabase) {
-      const { error: signUpErr } = await supabase.auth.signUp({
-        email: email.trim(),
+    if (!supabase) {
+      setError('Authentication service is unavailable. Please try again later.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { data, error: signUpErr } = await supabase.auth.signUp({
+        email: trimmedEmail,
         password,
         options: {
-          data: { full_name: name.trim() },
+          data: { full_name: trimmedName },
         },
       });
-      setSubmitting(false);
       if (signUpErr) {
         setError(signUpErr.message);
         return;
       }
-      toast.success('Account created', {
-        description: 'Let’s configure your WONDER studio workspace.',
-      });
-      navigate('/onboarding');
+      if (data.session) {
+        toast.success('Account created', {
+          description: 'Let’s configure your WONDER studio workspace.',
+        });
+        navigate('/onboarding');
+      } else {
+        toast.info('Confirm your email', {
+          description: `We sent a 6-digit verification code to ${trimmedEmail}.`,
+        });
+        navigate('/verify-otp', { state: { email: trimmedEmail, flow: 'signup' } });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create account. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignUp = async () => {
+    setError(null);
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setError('Authentication service is unavailable. Please try again later.');
       return;
     }
 
-    window.setTimeout(() => {
-      setSubmitting(false);
-      toast.success('Account created', {
-        description: 'Let’s configure your WONDER studio workspace.',
+    try {
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/studio` },
       });
-      navigate('/onboarding');
-    }, 550);
+      if (oauthErr) {
+        setError(oauthErr.message);
+        toast.error('Google Sign-In unavailable', { description: oauthErr.message });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Google Sign-In unavailable.';
+      setError(message);
+      toast.error('Google Sign-In unavailable', { description: message });
+    }
   };
 
   return (
@@ -81,11 +112,7 @@ export const SignUpPage: React.FC = () => {
       <div className="space-y-4">
         <button
           type="button"
-          onClick={() =>
-            toast.info('Google Sign-Up', {
-              description: 'Redirecting to Google authentication...',
-            })
-          }
+          onClick={handleGoogleSignUp}
           className="w-full py-2.5 px-4 rounded-full bg-white hover:bg-canvas-recessed border border-line-strong text-sm font-medium text-ink transition-colors tactile-press flex items-center justify-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
           <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -185,14 +212,6 @@ export const SignUpPage: React.FC = () => {
               >
                 <Check weight="bold" className="w-3 h-3" />
                 8+ characters
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 ${
-                  hasNumber ? 'text-ink font-medium' : 'text-ink-muted'
-                }`}
-              >
-                <Check weight="bold" className="w-3 h-3" />
-                Contains a number
               </span>
             </div>
           </div>
