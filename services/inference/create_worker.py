@@ -1680,53 +1680,18 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
                         str(a_path),
                     ]
                 )
-                try:
-                    _run_latentsync(
-                        v_path,
-                        a_path,
-                        out_path,
-                        int(data.get("inferenceSteps", 20)),
-                    )
-                except Exception as exc:
-                    print(f"[WONDER CreateEngine] LatentSync failed, falling back to mux: {exc}")
-                    _notify_webhook(
-                        webhook_url,
-                        webhook_secret,
-                        {
-                            "status": "processing",
-                            "progressPercent": 70,
-                            "stepMessage": "Finalizing export...",
-                        },
-                    )
-                    _run_ffmpeg(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(v_path),
-                            "-i",
-                            str(a_path),
-                            "-map",
-                            "0:v:0",
-                            "-map",
-                            "1:a:0",
-                            "-c:v",
-                            "libx264",
-                            "-preset",
-                            "fast",
-                            "-pix_fmt",
-                            "yuv420p",
-                            "-c:a",
-                            "aac",
-                            "-shortest",
-                            "-movflags",
-                            "+faststart",
-                            str(out_path),
-                        ]
-                    )
+                _run_latentsync(
+                    v_path,
+                    a_path,
+                    out_path,
+                    int(data.get("inferenceSteps", 20)),
+                )
                 output_url = _upload_video_to_r2(out_path, user_id, job_id, "mouth-sync")
             else:
-                output_url = None
+                raise ValueError("Both video and audio inputs are required for AI Mouth-Sync.")
+
+            if not output_url:
+                raise RuntimeError("Mouth-Sync produced no output video URL.")
 
             _notify_webhook(
                 webhook_url,
@@ -1734,8 +1699,8 @@ def run_mouth_sync(job: dict[str, Any]) -> dict[str, Any]:
                 {
                     "status": "completed",
                     "progressPercent": 100,
-                    "stepMessage": "Export complete",
-                    **({"outputUrl": output_url} if output_url else {}),
+                    "stepMessage": "Mouth-Sync complete",
+                    "outputUrl": output_url,
                 },
             )
             return {"status": "completed", "outputUrl": output_url}

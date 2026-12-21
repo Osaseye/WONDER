@@ -6,6 +6,7 @@ import {
   createPresignedDownloadUrl,
   createPresignedUploadUrl,
   deleteR2Object,
+  headR2Object,
 } from '../../services/r2.js';
 import { isR2Configured } from '../../config/env.js';
 import {
@@ -110,6 +111,35 @@ export async function assetRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
+    const expectedPrefix = `users/${user.id}/`;
+    if (!parsed.data.r2Key.startsWith(expectedPrefix)) {
+      return reply.status(403).send({
+        error: 'Asset key does not belong to the authenticated account.',
+        code: 'FORBIDDEN_ASSET_KEY',
+      });
+    }
+
+    let verifiedSizeBytes = parsed.data.sizeBytes;
+    if (isR2Configured) {
+      const head = await headR2Object(parsed.data.r2Key);
+      if (!head.exists) {
+        return reply.status(400).send({
+          error: 'Uploaded file was not found in cloud storage. Please re-upload.',
+          code: 'UPLOAD_OBJECT_MISSING',
+        });
+      }
+      verifiedSizeBytes = head.contentLength;
+      const admin = isAdminEmail(user.email);
+      const maxSingleBytes = MAX_UPLOAD_SIZE_BYTES[parsed.data.kind];
+      if (!admin && verifiedSizeBytes > maxSingleBytes) {
+        await deleteR2Object(parsed.data.r2Key).catch(() => {});
+        return reply.status(413).send({
+          error: `Uploaded file exceeds the ${Math.round(maxSingleBytes / (1024 * 1024))} MB limit.`,
+          code: 'FILE_TOO_LARGE',
+        });
+      }
+    }
+
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       return {
@@ -117,6 +147,7 @@ export async function assetRoutes(app: FastifyInstance) {
           id: crypto.randomUUID(),
           userId: user.id,
           ...parsed.data,
+          sizeBytes: verifiedSizeBytes,
           createdAt: new Date().toISOString(),
         },
         mode: 'dev-fallback',
@@ -133,7 +164,7 @@ export async function assetRoutes(app: FastifyInstance) {
         mime_type: parsed.data.mimeType,
         r2_key: parsed.data.r2Key,
         public_url: parsed.data.publicUrl ?? null,
-        size_bytes: parsed.data.sizeBytes,
+        size_bytes: verifiedSizeBytes,
         duration_seconds: parsed.data.durationSeconds ?? null,
         origin_studio: parsed.data.originStudio,
       })

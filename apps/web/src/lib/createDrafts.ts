@@ -9,6 +9,7 @@ import type {
   VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
 import { wonderApi } from '@/services/api';
+import { getActiveAccountScope, getScopedStorageKey } from '@/lib/accountStorage';
 
 export interface StudioProjectDraft {
   id: string;
@@ -39,7 +40,11 @@ export interface StudioProjectDraft {
   thumbnailUrl?: string | null;
 }
 
-const STORAGE_KEY = 'wonder_create_drafts_v1';
+const STORAGE_KEY_BASE = 'wonder_create_drafts_v2';
+
+function getDraftStorageKey(): string {
+  return getScopedStorageKey(STORAGE_KEY_BASE);
+}
 
 function sanitizeSegmentForStorage<T extends { sourceUrl?: string | null }>(seg: T): T {
   // Never persist ephemeral browser blob: URLs across reloads
@@ -70,7 +75,7 @@ export function createDraftId(): string {
 
 export function loadCreateDrafts(): StudioProjectDraft[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(getDraftStorageKey());
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -83,8 +88,9 @@ export function loadCreateDrafts(): StudioProjectDraft[] {
 }
 
 function persistDrafts(drafts: StudioProjectDraft[]): void {
+  const key = getDraftStorageKey();
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts.slice(0, 20)));
+    window.localStorage.setItem(key, JSON.stringify(drafts.slice(0, 20)));
   } catch {
     // If localStorage is near quota, trim thumbnail arrays further and retry once
     try {
@@ -94,7 +100,7 @@ function persistDrafts(drafts: StudioProjectDraft[]): void {
         v1Segments: d.v1Segments.map((s) => ({ ...s, thumbnails: [] })),
         v2Segments: d.v2Segments.map((s) => ({ ...s, thumbnails: [] })),
       }));
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+      window.localStorage.setItem(key, JSON.stringify(compact));
     } catch {
       // Ignore storage quota failure gracefully
     }
@@ -159,6 +165,8 @@ function buildSanitizedDraft(draft: StudioProjectDraft): StudioProjectDraft {
  */
 export async function syncDraftsFromCloud(): Promise<StudioProjectDraft[]> {
   const local = loadCreateDrafts();
+  // Never sync cloud projects into a guest session
+  if (getActiveAccountScope() === 'guest') return local;
   try {
     const res = await wonderApi.listProjects();
     const remoteDrafts: StudioProjectDraft[] = [];
@@ -177,8 +185,7 @@ export async function syncDraftsFromCloud(): Promise<StudioProjectDraft[]> {
       }
     }
 
-    if (remoteDrafts.length === 0) return local;
-
+    // Account-scoped cache only holds this signed-in user's unsynced local drafts
     const mergedByKey = new Map<string, StudioProjectDraft>();
     for (const d of local) {
       mergedByKey.set(d.cloudProjectId || d.id, d);

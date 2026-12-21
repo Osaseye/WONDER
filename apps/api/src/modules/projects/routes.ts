@@ -144,11 +144,20 @@ const captionCueSchema = z.object({
   text: z.string(),
 });
 
+const pipPlacementSchema = z.object({
+  corner: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']).default('top-right'),
+  scalePct: z.number().min(18).max(50).default(32),
+});
+
 const exportPayloadSchema = z
   .object({
     aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
     resolution: z.enum(['1080p', '4K']).default('1080p'),
     v2LayoutMode: z.enum(['cutaway', 'pip']).default('cutaway'),
+    pipPlacement: pipPlacementSchema.optional(),
+    canvasFitMode: z.enum(['fit', 'fill', 'blur']).default('fit'),
+    captionStyle: z.enum(['pill', 'outline', 'minimal']).default('pill'),
+    captionPosY: z.number().min(10).max(95).default(84),
     v1Segments: z.array(videoSegmentSchema).default([]),
     v2Segments: z.array(videoSegmentSchema).default([]),
     a1Segments: z.array(audioSegmentSchema).default([]),
@@ -156,6 +165,7 @@ const exportPayloadSchema = z
     burnCaptions: z.boolean().default(false),
     captions: z.array(captionCueSchema).default([]),
     muteV1Audio: z.boolean().optional(),
+    v1MasterVolume: z.number().min(0).max(2).optional(),
     videoR2Keys: z.array(z.string()).optional(),
     audioR2Keys: z.array(z.string()).optional(),
     videoAssetIds: z.array(z.string()).optional(),
@@ -171,12 +181,6 @@ const autoCaptionsSchema = z.object({
   videoR2Key: z.string().nullable().optional(),
   videoUrl: z.string().nullable().optional(),
 });
-
-const DEV_FALLBACK_CAPTIONS = [
-  { id: 'cap-0', startSec: 0.2, endSec: 2.1, text: 'Built in Lagos for global creators.' },
-  { id: 'cap-1', startSec: 2.25, endSec: 4.4, text: 'Every voice, frame, and cut in sync.' },
-  { id: 'cap-2', startSec: 4.55, endSec: 6.8, text: 'Ready to publish in crisp HD.' },
-];
 
 export async function projectRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -281,8 +285,18 @@ export async function projectRoutes(app: FastifyInstance) {
     const modalBaseUrl = env.MODAL_CREATE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
     const hasMediaSource = Boolean(audioR2Key || audioUrl || videoR2Key || videoUrl);
 
-    if (env.INFERENCE_PROVIDER !== 'modal' || !modalBaseUrl || !hasMediaSource) {
-      return { captions: DEV_FALLBACK_CAPTIONS };
+    if (!hasMediaSource) {
+      return reply.status(400).send({
+        error: 'No uploaded audio or video clip found to transcribe.',
+        code: 'NO_MEDIA_SOURCE',
+      });
+    }
+
+    if (env.INFERENCE_PROVIDER !== 'modal' || !modalBaseUrl) {
+      return reply.status(503).send({
+        error: 'Auto-captions service is currently unavailable.',
+        code: 'CAPTIONS_UNAVAILABLE',
+      });
     }
 
     const res = await fetch(`${modalBaseUrl.replace(/\/$/, '')}/auto_captions`, {
@@ -515,20 +529,47 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const validProjectId = UUID_REGEX.test(id) ? id : null;
 
+    const exportSnapshot = {
+      aspectRatio: data.aspectRatio,
+      resolution: data.resolution,
+      v2LayoutMode: data.v2LayoutMode,
+      ...(data.pipPlacement ? { pipPlacement: data.pipPlacement } : {}),
+      canvasFitMode: data.canvasFitMode,
+      captionStyle: data.captionStyle,
+      captionPosY: data.captionPosY,
+      v1Segments,
+      v2Segments,
+      a1Segments,
+      a2Segments,
+      burnCaptions: data.burnCaptions,
+      captions: data.captions,
+      ...(data.muteV1Audio !== undefined ? { muteV1Audio: data.muteV1Audio } : {}),
+      ...(data.v1MasterVolume !== undefined ? { v1MasterVolume: data.v1MasterVolume } : {}),
+    };
+
+    // Preserve editable `createDraftV1` in `projects.timeline`; record export snapshot under `lastExport` only
     if (supabase && validProjectId) {
+      const { data: existingProj } = await supabase
+        .from('projects')
+        .select('timeline')
+        .eq('id', validProjectId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      const existingTimeline =
+        existingProj?.timeline && typeof existingProj.timeline === 'object'
+          ? (existingProj.timeline as Record<string, unknown>)
+          : {};
+
       await supabase
         .from('projects')
         .update({
           timeline: {
-            aspectRatio: data.aspectRatio,
-            resolution: data.resolution,
-            v2LayoutMode: data.v2LayoutMode,
-            v1Segments,
-            v2Segments,
-            a1Segments,
-            a2Segments,
-            burnCaptions: data.burnCaptions,
-            captions: data.captions,
+            ...existingTimeline,
+            lastExport: {
+              ...exportSnapshot,
+              exportedAt: new Date().toISOString(),
+            },
           },
           updated_at: new Date().toISOString(),
         })
@@ -537,16 +578,7 @@ export async function projectRoutes(app: FastifyInstance) {
     }
 
     const inputPayload: Record<string, unknown> = {
-      aspectRatio: data.aspectRatio,
-      resolution: data.resolution,
-      v2LayoutMode: data.v2LayoutMode,
-      v1Segments,
-      v2Segments,
-      a1Segments,
-      a2Segments,
-      burnCaptions: data.burnCaptions,
-      captions: data.captions,
-      ...(data.muteV1Audio !== undefined ? { muteV1Audio: data.muteV1Audio } : {}),
+      ...exportSnapshot,
       ...(legacyVideoR2Keys.length > 0 ? { videoR2Keys: legacyVideoR2Keys } : {}),
       ...(legacyAudioR2Keys.length > 0 ? { audioR2Keys: legacyAudioR2Keys } : {}),
     };

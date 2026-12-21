@@ -248,6 +248,7 @@ export async function jobRoutes(app: FastifyInstance) {
       return { acknowledged: true, jobId: id, mode: 'dev-fallback' };
     }
 
+    // Guard terminal states: only transition queued/processing jobs so duplicate or late callbacks never overwrite completed/failed jobs
     const { data: jobRow, error } = await supabase
       .from('jobs')
       .update({
@@ -261,11 +262,16 @@ export async function jobRoutes(app: FastifyInstance) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
+      .in('status', ['queued', 'processing'])
       .select('user_id, token_cost, type, input_payload')
-      .single();
+      .maybeSingle();
 
     if (error) {
       return reply.status(500).send({ error: 'Failed to update job', details: error.message });
+    }
+
+    if (!jobRow) {
+      return { acknowledged: true, jobId: id, ignored: 'terminal_or_missing' };
     }
 
     // Persist acoustic pitch/clarity summary onto the cloned voice profile on completion,
@@ -297,12 +303,20 @@ export async function jobRoutes(app: FastifyInstance) {
 
     // Automatically refund exact tokens if Modal worker reported job failure
     if (parsed.data.status === 'failed' && jobRow && jobRow.token_cost > 0) {
-      await supabase.rpc('refund_user_tokens', {
+      const { error: refundErr } = await supabase.rpc('refund_user_tokens', {
         p_user_id: jobRow.user_id,
         p_amount: jobRow.token_cost,
         p_reason: `Refund: failed ${jobRow.type} job`,
         p_job_id: id,
       });
+      if (refundErr) {
+        reportGpuAlert('job_refund_failed', {
+          jobId: id,
+          userId: jobRow.user_id,
+          tokenCost: jobRow.token_cost,
+          error: refundErr.message,
+        });
+      }
     }
 
     return { acknowledged: true, jobId: id };

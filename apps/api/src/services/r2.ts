@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env, isR2Configured } from '../config/env.js';
@@ -79,4 +80,28 @@ export async function deleteR2Object(key: string): Promise<void> {
       Key: key,
     })
   );
+}
+
+export async function headR2Object(
+  key: string
+): Promise<{ exists: boolean; contentLength: number; contentType?: string }> {
+  if (!isR2Configured || !key) {
+    return { exists: false, contentLength: 0 };
+  }
+  const client = getR2Client();
+  try {
+    const res = await client.send(
+      new HeadObjectCommand({
+        Bucket: env.R2_BUCKET,
+        Key: key,
+      })
+    );
+    return {
+      exists: true,
+      contentLength: Number(res.ContentLength ?? 0),
+      contentType: res.ContentType,
+    };
+  } catch {
+    return { exists: false, contentLength: 0 };
+  }
 }

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeSlash, ArrowRight, Check } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
+import { getSupabaseClient } from '@/lib/supabase';
 
 export const ResetPasswordPage: React.FC = () => {
   const navigate = useNavigate();
@@ -11,11 +12,38 @@ export const ResetPasswordPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(() => Boolean(getSupabaseClient()));
+  const [hasRecoverySession, setHasRecoverySession] = useState(false);
+
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let mounted = true;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setHasRecoverySession(Boolean(data.session));
+      setCheckingSession(false);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN') {
+        setHasRecoverySession(Boolean(session));
+        setCheckingSession(false);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
 
   const hasLength = password.length >= 8;
   const matches = confirm.length > 0 && password === confirm;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasLength) {
       setError('New password must be at least 8 characters.');
@@ -26,16 +54,57 @@ export const ResetPasswordPage: React.FC = () => {
       return;
     }
 
+    const supabase = getSupabaseClient();
+    if (!supabase || !hasRecoverySession) {
+      setError('Your recovery session expired. Please request a new reset link.');
+      return;
+    }
+
     setError(null);
     setSubmitting(true);
-    window.setTimeout(() => {
-      setSubmitting(false);
+    try {
+      const { error: updateErr } = await supabase.auth.updateUser({ password });
+      if (updateErr) {
+        setError(updateErr.message);
+        return;
+      }
+      await supabase.auth.signOut();
       toast.success('Password updated', {
-        description: 'You can now sign in with your new password.',
+        description: 'Sign in now with your new password.',
       });
       navigate('/signin');
-    }, 550);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update password.');
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  if (!checkingSession && !hasRecoverySession) {
+    return (
+      <AuthLayout
+        title="Recovery link expired."
+        subtitle="Open the recovery link from your email or request a new 6-digit verification code."
+        seed={127}
+        footer={
+          <>
+            Back to{' '}
+            <Link to="/signin" className="font-semibold text-ink hover:underline">
+              Sign in
+            </Link>
+          </>
+        }
+      >
+        <Link
+          to="/forgot-password"
+          className="w-full py-3 px-5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
+        >
+          <span>Request a new reset link</span>
+          <ArrowRight weight="bold" className="w-4 h-4" />
+        </Link>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout
@@ -123,7 +192,7 @@ export const ResetPasswordPage: React.FC = () => {
 
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || checkingSession}
           className="group w-full py-3 px-5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-semibold transition-colors tactile-press flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
           <span>{submitting ? 'Updating...' : 'Update Password'}</span>

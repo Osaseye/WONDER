@@ -38,6 +38,11 @@ import {
   type StudioPreferences,
 } from '@/lib/studioSettings';
 import { getSupabaseClient } from '@/lib/supabase';
+import {
+  clearActiveAccountCaches,
+  getScopedStorageKey,
+  setActiveAccountScope,
+} from '@/lib/accountStorage';
 import { VOICE_CONTROL_PRESETS } from '@/lib/voiceControlAdvisor';
 import { wonderApi } from '@/services/api';
 
@@ -120,16 +125,15 @@ export const SettingsPage: React.FC = () => {
       sb.auth
         .getUser()
         .then(({ data }) => {
+          setActiveAccountScope(data.user?.id ?? null);
           if (data.user?.email) setEmail(data.user.email);
           const metaName = data.user?.user_metadata?.full_name as string | undefined;
           if (metaName) setDisplayName((prev) => prev || metaName);
         })
-        .catch(() => {
-        setTokenBalance(50);
-      })
-      .finally(() => {
-        setBalanceLoaded(true);
-      });
+        .catch(() => {})
+        .finally(() => {
+          setBalanceLoaded(true);
+        });
     }
 
     wonderApi
@@ -258,7 +262,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleRestoreDefaultVoices = () => {
     try {
-      window.localStorage.removeItem(HIDDEN_PRESETS_STORAGE_KEY);
+      window.localStorage.removeItem(getScopedStorageKey(HIDDEN_PRESETS_STORAGE_KEY));
     } catch {
       // Ignore storage errors
     }
@@ -287,31 +291,47 @@ export const SettingsPage: React.FC = () => {
     if (!pack) return;
     setBusyBillingId(packId);
     try {
-      const res = await wonderApi.purchaseTokens({ packId });
-      setTokenBalance(res.newBalance);
-    } catch {
-      setTokenBalance((prev) => prev + pack.tokens);
+      const checkout = await wonderApi.initializePaystackCheckout({
+        packId,
+        callbackUrl: `${window.location.origin}/settings?section=billing`,
+      });
+      window.location.assign(checkout.authorizationUrl);
+    } catch (err) {
+      toast.error('Checkout unavailable', {
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to start Paystack checkout. No charge was made.',
+      });
     } finally {
       setBusyBillingId(null);
     }
-    toast.success(`+${pack.tokens.toLocaleString()} tokens credited`);
   };
 
   const handleUpgradePlan = async (target: PlanTier) => {
     const plan = WONDER_PLANS.find((p) => p.id === target);
     if (!plan) return;
+    if (plan.priceNgn <= 0) {
+      toast('You are on the Starter plan.');
+      return;
+    }
     setBusyBillingId(target);
     try {
-      const res = await wonderApi.purchaseTokens({ planId: target });
-      setTokenBalance(res.newBalance);
-      setPlanTier(target);
-    } catch {
-      setTokenBalance((prev) => prev + plan.monthlyTokens);
-      setPlanTier(target);
+      const checkout = await wonderApi.initializePaystackCheckout({
+        planId: target,
+        callbackUrl: `${window.location.origin}/settings?section=billing`,
+      });
+      window.location.assign(checkout.authorizationUrl);
+    } catch (err) {
+      toast.error('Plan upgrade unavailable', {
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to start Paystack checkout. Your plan and balance were not changed.',
+      });
     } finally {
       setBusyBillingId(null);
     }
-    toast.success(`Switched to ${plan.name}`);
   };
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
@@ -353,10 +373,20 @@ export const SettingsPage: React.FC = () => {
   const handleSignOut = async () => {
     try {
       const sb = getSupabaseClient();
-      if (sb) await sb.auth.signOut();
-    } catch {
-      // Ignore network errors
+      if (sb) {
+        const { error } = await sb.auth.signOut();
+        if (error) {
+          toast.error('Sign out failed', { description: error.message });
+          return;
+        }
+      }
+    } catch (err) {
+      toast.error('Sign out failed', {
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+      return;
     }
+    clearActiveAccountCaches();
     toast('Signed out of WONDER');
     navigate('/signin');
   };

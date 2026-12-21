@@ -2469,7 +2469,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         }
         return asset;
       })
-      .catch(() => null)
+      .catch((err) => {
+        toast.error(`Video upload failed for "${cleanTitle}"`, {
+          description:
+            err instanceof Error
+              ? err.message
+              : 'Remove or re-upload this clip before exporting.',
+        });
+        return null;
+      })
       .finally(() => {
         uploadPromisesRef.current.delete(segId);
       });
@@ -2528,7 +2536,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         setA2Segments(patchAsset);
         return asset;
       })
-      .catch(() => null)
+      .catch((err) => {
+        toast.error(`Audio upload failed for "${cleanTitle}"`, {
+          description:
+            err instanceof Error
+              ? err.message
+              : 'Remove or re-upload this clip before exporting.',
+        });
+        return null;
+      })
       .finally(() => {
         uploadPromisesRef.current.delete(segId);
       });
@@ -2881,19 +2897,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   // Pillar 4A: Real Modal GPU Mouth-Sync (LatentSync-1.5)
   const handleAiMouthSync = async () => {
     if (syncing || exporting) return;
-    if (
-      onSpendTokens &&
-      !onSpendTokens(TOKEN_COSTS.createMouthSync, 'AI Mouth-Sync')
-    ) {
-      return;
-    }
 
     setPlaying(false);
     setSyncing(true);
-    setJobProgress(14);
-    setJobStepMsg('Syncing mouth movement…');
+    setJobProgress(10);
+    setJobStepMsg('Checking video & audio tracks…');
 
     let dispatched = false;
+    let chargedLocally = false;
     try {
       const latest = await flushPendingUploads();
       const activeV1Cloud =
@@ -2902,74 +2913,84 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           : latest.v1.find(hasCloudMedia);
       const activeA1Cloud = latest.a1.find((s) => !s.muted && hasCloudMedia(s));
 
-      if (activeV1Cloud && activeA1Cloud) {
-        const projectId = await ensureProjectId();
-        const { job } = await wonderApi.requestMouthSync(projectId, {
-          videoAssetId: activeV1Cloud.assetId ?? null,
-          videoR2Key: activeV1Cloud.r2Key ?? null,
-          videoUrl: isRemoteHttpUrl(activeV1Cloud.sourceUrl)
-            ? activeV1Cloud.sourceUrl
-            : null,
-          audioAssetId: activeA1Cloud.assetId ?? null,
-          audioR2Key: activeA1Cloud.r2Key ?? null,
-          audioUrl: isRemoteHttpUrl(activeA1Cloud.sourceUrl)
-            ? activeA1Cloud.sourceUrl
-            : null,
-        });
-        dispatched = true;
-
-        const syncedUrl = await pollCreateJob(
-          job.id,
-          'Syncing mouth movement…'
-        );
-
-        if (syncedUrl) {
-          pushHistory();
-          const targetId = activeV1Cloud.segmentId;
-          setV1Segments((prev) =>
-            prev.map((seg) =>
-              seg.segmentId === targetId
-                ? {
-                    ...seg,
-                    sourceUrl: syncedUrl,
-                    r2Key: null,
-                    assetId: null,
-                  }
-                : seg
-            )
-          );
-          setV1Muted(false);
-
-          void extractVideoMetadataAndThumbnails(
-            syncedUrl,
-            12,
-            activeV1Cloud.thumbnails[0] ?? stageVideoImg
-          ).then(({ thumbnails }) => {
-            if (thumbnails.length > 0) {
-              setV1Segments((prev) =>
-                prev.map((seg) =>
-                  seg.segmentId === targetId ? { ...seg, thumbnails } : seg
-                )
-              );
-            }
-          });
-        }
-
-        setMouthSynced(true);
-        toast.success('AI Mouth-Sync complete', {
-          description: 'Speaker lip movement locked to A1 vocal track.',
+      if (!activeV1Cloud || !activeA1Cloud) {
+        toast.error('Upload video and audio first', {
+          description:
+            'AI Mouth-Sync requires an uploaded video on V1 and an unmuted uploaded audio clip on A1.',
         });
         return;
       }
 
-      // Graceful local simulation ONLY when testing with offline/sample placeholders
-      await new Promise((r) => window.setTimeout(r, 650));
+      if (
+        onSpendTokens &&
+        !onSpendTokens(TOKEN_COSTS.createMouthSync, 'AI Mouth-Sync')
+      ) {
+        return;
+      }
+      chargedLocally = true;
+      setJobProgress(16);
+      setJobStepMsg('Syncing mouth movement…');
+
+      const projectId = await ensureProjectId();
+      const { job } = await wonderApi.requestMouthSync(projectId, {
+        videoAssetId: activeV1Cloud.assetId ?? null,
+        videoR2Key: activeV1Cloud.r2Key ?? null,
+        videoUrl: isRemoteHttpUrl(activeV1Cloud.sourceUrl)
+          ? activeV1Cloud.sourceUrl
+          : null,
+        audioAssetId: activeA1Cloud.assetId ?? null,
+        audioR2Key: activeA1Cloud.r2Key ?? null,
+        audioUrl: isRemoteHttpUrl(activeA1Cloud.sourceUrl)
+          ? activeA1Cloud.sourceUrl
+          : null,
+      });
+      dispatched = true;
+
+      const syncedUrl = await pollCreateJob(
+        job.id,
+        'Syncing mouth movement…'
+      );
+
+      if (!syncedUrl) {
+        throw new Error('Mouth-Sync finished without a synced video output URL.');
+      }
+
+      pushHistory();
+      const targetId = activeV1Cloud.segmentId;
+      setV1Segments((prev) =>
+        prev.map((seg) =>
+          seg.segmentId === targetId
+            ? {
+                ...seg,
+                sourceUrl: syncedUrl,
+                r2Key: null,
+                assetId: null,
+              }
+            : seg
+        )
+      );
+      setV1Muted(false);
+
+      void extractVideoMetadataAndThumbnails(
+        syncedUrl,
+        12,
+        activeV1Cloud.thumbnails[0] ?? stageVideoImg
+      ).then(({ thumbnails }) => {
+        if (thumbnails.length > 0) {
+          setV1Segments((prev) =>
+            prev.map((seg) =>
+              seg.segmentId === targetId ? { ...seg, thumbnails } : seg
+            )
+          );
+        }
+      });
+
       setMouthSynced(true);
-      toast.success('AI Mouth-Sync locked', {
-        description: 'Aligned active audio ribbon to speaker mouth movement.',
+      toast.success('AI Mouth-Sync complete', {
+        description: 'Speaker lip movement locked to A1 vocal track.',
       });
     } catch (err) {
-      if (!dispatched) {
+      if (chargedLocally && !dispatched) {
         onRefundTokens?.(
           TOKEN_COSTS.createMouthSync,
           'Reverted failed AI Mouth-Sync request'
@@ -2977,7 +2998,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       }
       toast.error('AI Mouth-Sync failed', {
         description:
-          err instanceof Error ? err.message : 'Unable to complete AI Mouth-Sync.',
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete AI Mouth-Sync. Tokens are refunded automatically.',
       });
     } finally {
       setSyncing(false);
@@ -2991,23 +3014,36 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   // Pillar 4B: Real Modal FFmpeg Master Export + In-Page Playback Stage
   const handleExport = async () => {
     if (exporting || syncing) return;
-    if (
-      onSpendTokens &&
-      !onSpendTokens(exportCost, `Export ${resolution}`)
-    ) {
-      return;
-    }
-
     setPlaying(false);
     setExporting(true);
     setJobProgress(12);
-    setJobStepMsg(`Exporting ${resolution} video…`);
+    setJobStepMsg(`Checking timeline media…`);
 
     const fileName = `WONDER_${aspect.replace(':', 'x')}_${resolution}.mp4`;
     let dispatched = false;
+    let chargedLocally = false;
 
     try {
       const latest = await flushPendingUploads();
+      const allRequiredSegs: Array<{ title: string; sourceUrl?: string | null; r2Key?: string | null; assetId?: string | null }> = [
+        ...latest.v1,
+        ...latest.v2,
+        ...latest.a1.filter((s) => !s.muted),
+        ...latest.a2.filter((s) => !s.muted),
+      ];
+
+      // Block export if any user-uploaded local blob failed to reach cloud storage (never silently drop clips)
+      const incompleteUploads = allRequiredSegs.filter(
+        (seg) => seg.sourceUrl?.startsWith('blob:') && !hasCloudMedia(seg)
+      );
+      if (incompleteUploads.length > 0) {
+        const names = incompleteUploads.map((s) => `"${s.title}"`).slice(0, 2).join(', ');
+        toast.error('Upload incomplete — cannot export yet', {
+          description: `${names} did not finish uploading to cloud storage. Remove or re-upload before exporting.`,
+        });
+        return;
+      }
+
       const cloudV1 = latest.v1.filter(hasCloudMedia);
       const cloudV2 = latest.v2.filter(hasCloudMedia);
       const cloudA1 = latest.a1.filter(hasCloudMedia);
@@ -3015,6 +3051,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
       // Modal FFmpeg compositor runs whenever real cloud video media exists
       if (cloudV1.length > 0 || cloudV2.length > 0) {
+        if (
+          onSpendTokens &&
+          !onSpendTokens(exportCost, `Export ${resolution}`)
+        ) {
+          return;
+        }
+        chargedLocally = true;
+        setJobStepMsg(`Exporting ${resolution} video…`);
+
         const projectId = await ensureProjectId();
 
         const mapV = (seg: VideoSegmentSpec): Omit<VideoSegmentSpec, 'thumbnails'> => ({
@@ -3063,7 +3108,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           playbackRate: clampPlaybackRate(seg.playbackRate),
         });
 
-        const edl: ExportTimelineEdl & { muteV1Audio?: boolean } = {
+        const edl: ExportTimelineEdl & { muteV1Audio?: boolean; v1MasterVolume?: number } = {
           aspectRatio: aspect,
           resolution,
           v2LayoutMode,
@@ -3078,6 +3123,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           burnCaptions: burnCaptions && captions.length > 0,
           captions: burnCaptions ? captions : [],
           muteV1Audio: v1Muted || v1MasterVolume <= 0.01,
+          v1MasterVolume: v1Muted ? 0 : Number(v1MasterVolume.toFixed(3)),
         };
 
         const { job } = await wonderApi.requestProjectExport(projectId, edl);
@@ -3088,8 +3134,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           `Exporting ${resolution} video…`
         );
 
+        if (!outUrl) {
+          throw new Error('Render finished without a downloadable output URL.');
+        }
+
         setExportedFileName(fileName);
-        setExportedVideoUrl(outUrl ?? latest.v1[0]?.sourceUrl ?? null);
+        setExportedVideoUrl(outUrl);
         setExportedStageOpen(true);
         toast.success('Master video exported', {
           description: fileName,
@@ -3097,16 +3147,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         return;
       }
 
-      // Sample / offline local blob preview fallback
-      await new Promise((r) => window.setTimeout(r, 700));
+      // Built-in sample cards only (no tokens charged, clearly labeled as sample preview)
       setExportedFileName(fileName);
-      setExportedVideoUrl(latest.v1[0]?.sourceUrl ?? latest.v2[0]?.sourceUrl ?? null);
+      setExportedVideoUrl(null);
       setExportedStageOpen(true);
-      toast.success('Master video exported', {
-        description: fileName,
-      });
+      toast('Sample timeline preview — upload a video to render a downloadable MP4.');
     } catch (err) {
-      if (!dispatched) {
+      if (chargedLocally && !dispatched) {
         onRefundTokens?.(exportCost, `Reverted failed Export ${resolution}`);
       }
       toast.error('Timeline export failed', {

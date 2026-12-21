@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc"
+    "build": "tsc && tsc -p tsconfig.vercel.json --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

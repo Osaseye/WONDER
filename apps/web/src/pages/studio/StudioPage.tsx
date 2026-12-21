@@ -39,8 +39,8 @@ import {
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
+import { setActiveAccountScope } from '@/lib/accountStorage';
 import { loadStudioPreferences } from '@/lib/studioSettings';
-import { submitVisualJob } from '@/lib/studioApi';
 import { useTokenRealtime } from '@/hooks/useTokenRealtime';
 import { uploadFileToR2, wonderApi } from '@/services/api';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
@@ -209,18 +209,10 @@ export const StudioPage: React.FC = () => {
 
   // Live Token Economy & Billing State
   const [userId, setUserId] = useState<string | null>(null);
-  const [tokenBalance, setTokenBalance] = useState<number>(50);
+  const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [balanceLoaded, setBalanceLoaded] = useState<boolean>(false);
   const [planTier, setPlanTier] = useState<PlanTier>('starter');
-  const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([
-    {
-      id: 'welcome-grant',
-      amount: 50,
-      type: 'subscription_grant',
-      reason: 'Starter Welcome Grant',
-      createdAt: 'Today',
-    },
-  ]);
+  const [tokenTransactions, setTokenTransactions] = useState<TokenTransaction[]>([]);
   const [tokensModalOpen, setTokensModalOpen] = useState(false);
   const [tokenShortfall, setTokenShortfall] = useState<{
     required: number;
@@ -255,11 +247,17 @@ export const StudioPage: React.FC = () => {
     if (sb) {
       sb.auth
         .getUser()
-        .then(({ data }) => setUserId(data.user?.id ?? null))
+        .then(({ data }) => {
+          const uid = data.user?.id ?? null;
+          setActiveAccountScope(uid);
+          setUserId(uid);
+        })
         .catch(() => {});
 
       const { data: authListener } = sb.auth.onAuthStateChange((event, session) => {
-        setUserId(session?.user?.id ?? null);
+        const uid = session?.user?.id ?? null;
+        setActiveAccountScope(uid);
+        setUserId(uid);
         if (event === 'SIGNED_IN') {
           refreshVoicesFromApi();
         }
@@ -373,52 +371,44 @@ export const StudioPage: React.FC = () => {
     const pack = WONDER_TOPUP_PACKS.find((p) => p.id === packId);
     if (!pack) return;
     try {
-      const res = await wonderApi.purchaseTokens({ packId });
-      setTokenBalance(res.newBalance);
-    } catch {
-      setTokenBalance((prev) => prev + pack.tokens);
+      const checkout = await wonderApi.initializePaystackCheckout({
+        packId,
+        callbackUrl: `${window.location.origin}/studio`,
+      });
+      setTokenShortfall(null);
+      window.location.assign(checkout.authorizationUrl);
+    } catch (err) {
+      toast.error('Checkout unavailable', {
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to start Paystack checkout. No tokens were charged or credited.',
+      });
     }
-    setTokenTransactions((prev) => [
-      {
-        id: `topup-${Date.now()}`,
-        amount: pack.tokens,
-        type: 'topup',
-        reason: `${pack.name} (${pack.priceLabel})`,
-        createdAt: 'Just now',
-      },
-      ...prev.slice(0, 24),
-    ]);
-    setTokenShortfall(null);
-    toast.success(`+${pack.tokens.toLocaleString()} tokens added`, {
-      description: `${pack.name} (${pack.priceLabel}) credited to your balance.`,
-    });
   };
 
   const handleUpgradePlan = async (targetPlan: PlanTier) => {
     const plan = WONDER_PLANS.find((p) => p.id === targetPlan);
     if (!plan) return;
-    try {
-      const res = await wonderApi.purchaseTokens({ planId: targetPlan });
-      setTokenBalance(res.newBalance);
-      setPlanTier(targetPlan);
-    } catch {
-      setTokenBalance((prev) => prev + plan.monthlyTokens);
-      setPlanTier(targetPlan);
+    if (plan.priceNgn <= 0) {
+      toast('You are on the Starter plan.');
+      return;
     }
-    setTokenTransactions((prev) => [
-      {
-        id: `plan-${Date.now()}`,
-        amount: plan.monthlyTokens,
-        type: 'subscription_grant',
-        reason: `${plan.name} Plan (${plan.priceLabel}/mo)`,
-        createdAt: 'Just now',
-      },
-      ...prev.slice(0, 24),
-    ]);
-    setTokenShortfall(null);
-    toast.success(`Upgraded to ${plan.name}`, {
-      description: `+${plan.monthlyTokens.toLocaleString()} monthly tokens added.`,
-    });
+    try {
+      const checkout = await wonderApi.initializePaystackCheckout({
+        planId: targetPlan,
+        callbackUrl: `${window.location.origin}/studio`,
+      });
+      setTokenShortfall(null);
+      window.location.assign(checkout.authorizationUrl);
+    } catch (err) {
+      toast.error('Plan upgrade unavailable', {
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to start Paystack checkout. Your plan and balance were not changed.',
+      });
+    }
   };
 
   const selectedVoice: StudioVoice = voices.find((v) => v.id === selectedVoiceId) ??
@@ -657,7 +647,7 @@ export const StudioPage: React.FC = () => {
       setIsPlaying(true);
       setTtsTitle('');
       toast.success('Audio ready', {
-        description: `${selectedVoice.name} · ${format} with AudioSeal watermark.`,
+        description: `${selectedVoice.name} · ${format}.`,
       });
     } catch (err) {
       if (!jobDispatched) {
@@ -812,115 +802,79 @@ export const StudioPage: React.FC = () => {
             new Set([...req.extraAngleAssetIds, ...awaitedAngles])
           );
 
-          if (resolvedSourceId && resolvedDrivingId) {
-            updateSaving({ progressPercent: 22, stepMessage: 'Queued on Visual GPU…' });
-            const { job } = await wonderApi.requestVisualGenerate({
-              scope: req.scope,
-              sourceAssetIds: [resolvedSourceId, ...allExtraAngleIds],
-              drivingVideoAssetId: resolvedDrivingId,
-              resolution: req.resolution,
-            });
-            jobDispatched = true;
-            updateSaving({ jobId: job.id, progressPercent: 26, stepMessage: 'Rendering video…' });
-
-            // Poll until completed or failed (up to ~12 min for longer 4K/1080p swaps)
-            let finalUrl: string | null = null;
-            for (let attempt = 0; attempt < 280; attempt += 1) {
-              await new Promise((r) => window.setTimeout(r, 2500));
-              const res = await wonderApi.getJob(job.id);
-              const j = res.job;
-              const prog = j.progressPercent ?? j.progress_percent;
-              const step = j.stepMessage ?? j.step_message;
-              const outUrl = j.outputUrl ?? j.output_url ?? null;
-              const errMsg = j.errorMessage ?? j.error_message;
-
-              const patch: Partial<SavingVisualJob> = {};
-              if (typeof prog === 'number') patch.progressPercent = prog;
-              if (step) patch.stepMessage = step;
-              if (Object.keys(patch).length > 0) updateSaving(patch);
-
-              if (j.status === 'completed') {
-                finalUrl = outUrl ?? req.localDrivingVideoUrl;
-                break;
-              }
-              if (j.status === 'failed') {
-                throw new Error(
-                  errMsg || 'Unable to process transfer. Try clear front lighting.'
-                );
-              }
-            }
-
-            if (!finalUrl) {
-              throw new Error('Video render timed out. Check Library → Creations shortly.');
-            }
-
-            setVisualRenders((prev) => [
-              {
-                id: job.id,
-                title: req.title,
-                scope: req.scope,
-                durationSec: 14,
-                resolution: req.resolution,
-                createdAt: 'Just now',
-                thumbnailUrl: req.sourcePreviewUrl,
-                videoUrl: finalUrl,
-              },
-              ...prev,
-            ]);
-            toast.success('Video ready in Library', {
-              description: `${req.title} finished in ${req.resolution}.`,
-              action: {
-                label: 'Open Library',
-                onClick: () => {
-                  setLibraryDefaultTab('creations');
-                  setLibraryOpen(true);
-                },
-              },
-            });
-          } else {
-            // Sample media fallback (no custom R2 files uploaded)
-            updateSaving({
-              progressPercent: 55,
-              stepMessage:
-                req.scope === 'body'
-                  ? 'Extracting full-body pose & motion…'
-                  : 'Mapping facial landmarks…',
-            });
-            const result = await submitVisualJob({
-              scope: req.scope,
-              sourceImageName: req.sourceImageName,
-              extraReferenceImageNames: req.extraReferenceImageNames,
-              drivingVideoName: req.drivingVideoName,
-              identityPreservation: req.identityPreservation,
-              motionOrExpressionTransfer: req.transferStrength,
-              lipSyncLock: req.lipSyncLock,
-              temporalConsistency: req.temporalConsistency,
-              resolution: req.resolution,
-            });
-            setVisualRenders((prev) => [
-              {
-                id: result.jobId,
-                title: result.outputFileName.replace(/\.mp4$/, ''),
-                scope: req.scope,
-                durationSec: 14,
-                resolution: result.resolution,
-                createdAt: result.createdAt,
-                thumbnailUrl: req.sourcePreviewUrl,
-                videoUrl: req.localDrivingVideoUrl,
-              },
-              ...prev,
-            ]);
-            toast.success('Video ready in Library', {
-              description: `${req.title} finished in ${result.resolution}.`,
-              action: {
-                label: 'Open Library',
-                onClick: () => {
-                  setLibraryDefaultTab('creations');
-                  setLibraryOpen(true);
-                },
-              },
-            });
+          if (!resolvedSourceId || !resolvedDrivingId) {
+            throw new Error(
+              'Media upload did not finish. Please re-upload your source photo and driving video and try again.'
+            );
           }
+
+          updateSaving({ progressPercent: 22, stepMessage: 'Queued on Visual GPU…' });
+          const { job } = await wonderApi.requestVisualGenerate({
+            scope: req.scope,
+            sourceAssetIds: [resolvedSourceId, ...allExtraAngleIds],
+            drivingVideoAssetId: resolvedDrivingId,
+            resolution: req.resolution,
+          });
+          jobDispatched = true;
+          updateSaving({ jobId: job.id, progressPercent: 26, stepMessage: 'Rendering video…' });
+
+          // Poll until completed or failed (up to ~12 min for longer 4K/1080p swaps)
+          let finalUrl: string | null = null;
+          for (let attempt = 0; attempt < 280; attempt += 1) {
+            await new Promise((r) => window.setTimeout(r, 2500));
+            const res = await wonderApi.getJob(job.id);
+            const j = res.job;
+            const prog = j.progressPercent ?? j.progress_percent;
+            const step = j.stepMessage ?? j.step_message;
+            const outUrl = j.outputUrl ?? j.output_url ?? null;
+            const errMsg = j.errorMessage ?? j.error_message;
+
+            const patch: Partial<SavingVisualJob> = {};
+            if (typeof prog === 'number') patch.progressPercent = prog;
+            if (step) patch.stepMessage = step;
+            if (Object.keys(patch).length > 0) updateSaving(patch);
+
+            if (j.status === 'completed') {
+              if (!outUrl) {
+                throw new Error('Render finished without a generated video output URL.');
+              }
+              finalUrl = outUrl;
+              break;
+            }
+            if (j.status === 'failed') {
+              throw new Error(
+                errMsg || 'Unable to process transfer. Try clear front lighting.'
+              );
+            }
+          }
+
+          if (!finalUrl) {
+            throw new Error('Video render timed out. Check Library → Creations shortly.');
+          }
+
+          setVisualRenders((prev) => [
+            {
+              id: job.id,
+              title: req.title,
+              scope: req.scope,
+              durationSec: 14,
+              resolution: req.resolution,
+              createdAt: 'Just now',
+              thumbnailUrl: req.sourcePreviewUrl,
+              videoUrl: finalUrl,
+            },
+            ...prev,
+          ]);
+          toast.success('Video ready in Library', {
+            description: `${req.title} finished in ${req.resolution}.`,
+            action: {
+              label: 'Open Library',
+              onClick: () => {
+                setLibraryDefaultTab('creations');
+                setLibraryOpen(true);
+              },
+            },
+          });
         } catch (err) {
           if (!jobDispatched) {
             refundLocalOptimistic(req.cost, `Reverted failed ${actionLabel}`);

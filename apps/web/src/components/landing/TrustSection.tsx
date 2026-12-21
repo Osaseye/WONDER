@@ -4,27 +4,27 @@ import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 const SAFEGUARDS = [
   {
     index: '01',
-    title: 'AudioSeal watermarking',
+    title: 'Account-scoped storage',
     detail:
-      'Every synthesized vocal track carries an imperceptible, verifiable AudioSeal provenance watermark by default.',
+      'Reference recordings, drafts, and studio masters are stored per account in private cloud storage with owner-checked access.',
   },
   {
     index: '02',
-    title: 'Consent-verified cloning',
+    title: 'Creator consent attestation',
     detail:
-      'Voice cloning requires explicit speaker authorization so likenesses stay strictly under the creator’s control.',
+      'Voice cloning requires explicit speaker authorization before processing so likenesses stay under the creator’s control.',
   },
   {
     index: '03',
-    title: 'Identity preservation',
+    title: 'Transparent token accounting',
     detail:
-      'Visual and motion engines enforce strict identity boundaries and misuse prevention across every generated frame.',
+      'Every generation displays its exact token cost upfront and automatically refunds tokens if a cloud render fails.',
   },
   {
     index: '04',
-    title: 'Private project storage',
+    title: 'Provenance roadmap',
     detail:
-      'Reference recordings, stems, and studio masters remain isolated to your workspace and are never shared.',
+      'Audio provenance metadata and verifiable watermarking are built into our release roadmap as Voice Studio scales.',
   },
 ];
 

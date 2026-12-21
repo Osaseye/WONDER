@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { AuthLayout } from '@/components/auth/AuthLayout';
+import { getSupabaseClient } from '@/lib/supabase';
 
 export const ForgotPasswordPage: React.FC = () => {
   const navigate = useNavigate();
@@ -10,30 +11,47 @@ export const ForgotPasswordPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !email.includes('@')) {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
       setError('Enter the email address associated with your account.');
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setError('Password recovery is unavailable because authentication is not configured.');
       return;
     }
 
     setError(null);
     setSubmitting(true);
-    window.setTimeout(() => {
-      setSubmitting(false);
-      toast.success('Reset code sent', {
-        description: `Enter the 6-digit code sent to ${email.trim()}.`,
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (resetErr) {
+        setError(resetErr.message);
+        return;
+      }
+      toast.success('Check your email', {
+        description: `If an account exists for ${cleanEmail}, we sent a recovery link and 6-digit code.`,
       });
       navigate('/verify-otp', {
-        state: { email: email.trim(), flow: 'reset' },
+        state: { email: cleanEmail, flow: 'reset' },
       });
-    }, 550);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send recovery email.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <AuthLayout
       title="Reset password."
-      subtitle="Enter your email address and we will send a 6-digit verification code."
+      subtitle="Enter your email address and we will send a recovery link and 6-digit code."
       seed={97}
       footer={
         <>

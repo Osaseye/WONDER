@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { PrismScatterLayer } from '@/components/landing/PrismScatterLayer';
 import { wonderApi } from '@/services/api';
+import { getScopedStorageKey } from '@/lib/accountStorage';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
 
 const ROLES = [
@@ -193,13 +194,16 @@ export const OnboardingPage: React.FC = () => {
       goals,
       languages,
       tone,
-      consentAcceptedAt: new Date().toISOString(),
+      consentAcceptedAt: !skippedSample && Boolean(fileToClone) ? new Date().toISOString() : null,
       hasVoiceSample: !skippedSample && Boolean(fileToClone),
       uploadedFileName: skippedSample ? null : (fileToClone?.name ?? uploadedFileName),
     };
 
     try {
-      window.localStorage.setItem('wonder_onboarding_profile', JSON.stringify(profile));
+      window.localStorage.setItem(
+        getScopedStorageKey('wonder_onboarding_profile_v2'),
+        JSON.stringify(profile)
+      );
     } catch {
       // Ignore storage quota errors
     }

@@ -47,13 +47,20 @@ export async function buildApp() {
     }
     const statusCode = (err as { statusCode?: number }).statusCode ?? 500;
     if (statusCode >= 500) {
-      reportServerError(`${request.method} ${request.url}`, err, {
+      reportServerError(`${request.method} ${request.url.split('?')[0]}`, err, {
         statusCode,
+        requestId: request.id,
         userId: request.authUser?.id ?? null,
+      });
+      return reply.status(statusCode).send({
+        error: 'Internal server error. Please try again.',
+        code: 'INTERNAL_SERVER_ERROR',
+        requestId: request.id,
       });
     }
     return reply.status(statusCode).send({
-      error: err instanceof Error ? err.message : 'Internal server error',
+      error: err instanceof Error ? err.message : 'Request failed',
+      requestId: request.id,
     });
   });
 

@@ -403,6 +403,7 @@ export const wonderApi = {
     apiRequest<{
       tier: 'starter' | 'creator' | 'studio';
       creditsRemaining: number;
+      checkoutEnabled?: boolean;
       transactions: Array<{
         id: string;
         amount: number;
@@ -412,15 +413,28 @@ export const wonderApi = {
       }>;
     }>('/api/v1/billing/balance'),
 
-  purchaseTokens: (payload: { packId?: string; planId?: 'starter' | 'creator' | 'studio' }) =>
+  initializePaystackCheckout: (payload: {
+    packId?: string;
+    planId?: 'starter' | 'creator' | 'studio';
+    callbackUrl?: string;
+  }) =>
     apiRequest<{
-      credited: boolean;
-      tokensAdded: number;
-      newBalance: number;
-      tier?: 'starter' | 'creator' | 'studio' | null;
-      reason: string;
-    }>('/api/v1/billing/topup', {
+      reference: string;
+      authorizationUrl: string;
+      accessCode: string | null;
+      amountNgn: number;
+      tokens: number;
+    }>('/api/v1/billing/paystack/initialize', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  verifyPaystackCheckout: (reference: string) =>
+    apiRequest<{
+      credited: boolean;
+      alreadyPaid: boolean;
+      tokensAdded: number;
+      newBalance: number;
+      tier?: 'starter' | 'creator' | 'studio' | null;
+    }>(`/api/v1/billing/paystack/verify/${encodeURIComponent(reference)}`),
 };

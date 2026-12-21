@@ -31,9 +31,39 @@ function resolveModalBaseUrl(type: JobType): string | undefined {
   return env.MODAL_CREATE_ENDPOINT_URL ?? env.MODAL_ENDPOINT_URL;
 }
 
+export function getInferenceProviderReadiness(type: JobType): {
+  ready: boolean;
+  reason?: string;
+} {
+  if (env.INFERENCE_PROVIDER === 'modal') {
+    const modalBaseUrl = resolveModalBaseUrl(type);
+    if (!modalBaseUrl) {
+      return {
+        ready: false,
+        reason: `GPU inference endpoint is not configured for ${type}.`,
+      };
+    }
+    return { ready: true };
+  }
+
+  if (env.INFERENCE_PROVIDER === 'mock' && env.NODE_ENV !== 'production') {
+    return { ready: true };
+  }
+
+  return {
+    ready: false,
+    reason: `Inference provider "${env.INFERENCE_PROVIDER}" is not active in this environment.`,
+  };
+}
+
 export async function dispatchInferenceJob(
   req: DispatchJobRequest
 ): Promise<DispatchJobResult> {
+  const readiness = getInferenceProviderReadiness(req.type);
+  if (!readiness.ready) {
+    throw new Error(readiness.reason || 'Inference provider unavailable');
+  }
+
   const webhookUrl = `${env.API_PUBLIC_URL.replace(/\/$/, '')}/api/v1/jobs/${req.jobId}/webhook`;
 
   const modalBaseUrl = resolveModalBaseUrl(req.type);
@@ -67,7 +97,7 @@ export async function dispatchInferenceJob(
     };
   }
 
-  // Default: Phase 1 local/dev mock provider
+  // Only reachable in non-production explicit mock mode
   return {
     provider: 'mock',
     accepted: true,

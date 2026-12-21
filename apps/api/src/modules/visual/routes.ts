@@ -45,6 +45,13 @@ export async function visualRoutes(app: FastifyInstance) {
         .map((id) => keyMap.get(id))
         .filter((k): k is string => Boolean(k));
       drivingVideoR2Key = keyMap.get(parsed.data.drivingVideoAssetId);
+
+      if (sourceR2Keys.length !== parsed.data.sourceAssetIds.length || !drivingVideoR2Key) {
+        return reply.status(400).send({
+          error: 'One or more uploaded Visual Studio assets could not be verified for your account. Please re-upload and try again.',
+          code: 'INVALID_OR_UNOWNED_ASSET',
+        });
+      }
     }
 
     const job = await createAndDispatchJob({

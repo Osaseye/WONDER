@@ -1,6 +1,9 @@
 import type { JobType } from '../../types.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
-import { dispatchInferenceJob } from '../../services/inference.js';
+import {
+  dispatchInferenceJob,
+  getInferenceProviderReadiness,
+} from '../../services/inference.js';
 import { calculateJobTokenCost } from '../billing/pricing.js';
 import { getPlanConcurrentJobLimit, isAdminEmail } from '../../config/limits.js';
 import { reportGpuAlert } from '../../services/observability.js';
@@ -42,6 +45,15 @@ export interface CreateJobParams {
 }
 
 export async function createAndDispatchJob(params: CreateJobParams) {
+  const readiness = getInferenceProviderReadiness(params.type);
+  if (!readiness.ready) {
+    const err = new Error(readiness.reason || 'Inference provider unavailable') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 503;
+    throw err;
+  }
+
   const supabase = getSupabaseAdmin();
   const jobId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -132,6 +144,7 @@ export async function createAndDispatchJob(params: CreateJobParams) {
     });
 
     if (supabase) {
+      // Only move queued -> processing so a fast worker completion callback is never overwritten
       await supabase
         .from('jobs')
         .update({
@@ -141,7 +154,8 @@ export async function createAndDispatchJob(params: CreateJobParams) {
           step_message: dispatch.stepMessage,
           updated_at: new Date().toISOString(),
         })
-        .eq('id', jobId);
+        .eq('id', jobId)
+        .eq('status', 'queued');
     }
 
     return {

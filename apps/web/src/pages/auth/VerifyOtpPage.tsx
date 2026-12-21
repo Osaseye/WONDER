@@ -16,7 +16,7 @@ export const VerifyOtpPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const state = (location.state as OtpLocationState | null) ?? {};
-  const email = state.email ?? 'you@studio.com';
+  const email = state.email?.trim() ?? '';
   const flow = state.flow ?? 'signup';
 
   const [digits, setDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''));
@@ -80,16 +80,26 @@ export const VerifyOtpPage: React.FC = () => {
       return;
     }
 
+    if (!email) {
+      setError('Missing email address. Restart verification from the previous step.');
+      return;
+    }
+
     setError(null);
     setSubmitting(true);
     const supabase = getSupabaseClient();
-    if (supabase) {
+    if (!supabase) {
+      setSubmitting(false);
+      setError('Authentication service is unavailable. Please try again later.');
+      return;
+    }
+
+    try {
       const { error: otpErr } = await supabase.auth.verifyOtp({
         email,
         token: code,
         type: flow === 'reset' ? 'recovery' : 'signup',
       });
-      setSubmitting(false);
       if (otpErr) {
         setError(otpErr.message);
         return;
@@ -98,45 +108,86 @@ export const VerifyOtpPage: React.FC = () => {
         toast.success('Code verified', {
           description: 'Choose a new password for your account.',
         });
-        navigate('/reset-password', { state: { email } });
+        navigate('/reset-password', { state: { email, verified: true } });
       } else {
         toast.success('Account verified', {
           description: 'Let’s configure your WONDER studio workspace.',
         });
         navigate('/onboarding');
       }
-      return;
-    }
-
-    window.setTimeout(() => {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify code.');
+    } finally {
       setSubmitting(false);
-      if (flow === 'reset') {
-        toast.success('Code verified', {
-          description: 'Choose a new password for your account.',
-        });
-        navigate('/reset-password', { state: { email } });
-      } else {
-        toast.success('Account verified', {
-          description: 'Let’s configure your WONDER studio workspace.',
-        });
-        navigate('/onboarding');
-      }
-    }, 550);
+    }
   };
 
   const handleResend = async () => {
-    setResendTimer(30);
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      await supabase.auth.resend({
-        type: 'signup',
-        email,
-      });
+    if (!email) {
+      setError('Missing email address. Restart from the previous page.');
+      return;
     }
-    toast.info('New code sent', {
-      description: `A fresh 6-digit code was sent to ${email}.`,
-    });
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setError('Authentication service is unavailable.');
+      return;
+    }
+    setResendTimer(30);
+    setError(null);
+    try {
+      if (flow === 'reset') {
+        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${window.location.origin}/reset-password`,
+        });
+        if (resetErr) {
+          setError(resetErr.message);
+          return;
+        }
+      } else {
+        const { error: resendErr } = await supabase.auth.resend({
+          type: 'signup',
+          email,
+        });
+        if (resendErr) {
+          setError(resendErr.message);
+          return;
+        }
+      }
+      toast.info('New code sent', {
+        description: `A fresh 6-digit code was sent to ${email}.`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to resend code.');
+    }
   };
+
+  if (!email) {
+    return (
+      <AuthLayout
+        title="Restart verification."
+        subtitle="We lost your email context after refreshing or opening this link directly."
+        seed={109}
+        footer={
+          <>
+            Back to{' '}
+            <Link to="/signin" className="font-semibold text-ink hover:underline">
+              Sign in
+            </Link>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Link
+            to={flow === 'reset' ? '/forgot-password' : '/signup'}
+            className="w-full py-3 px-5 rounded-full bg-ink hover:bg-accent-hover text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
+          >
+            <span>{flow === 'reset' ? 'Request a new reset code' : 'Return to sign up'}</span>
+            <ArrowRight weight="bold" className="w-4 h-4" />
+          </Link>
+        </div>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout
