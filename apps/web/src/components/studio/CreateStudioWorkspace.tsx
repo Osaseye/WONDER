@@ -613,6 +613,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [savedVisualRenders, setSavedVisualRenders] = useState<VisualRender[]>([]);
   const [drafts, setDrafts] = useState<StudioProjectDraft[]>(() => loadCreateDrafts());
   const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'synced'>('idle');
+  const skipNextAutosaveRef = useRef<boolean>(false);
 
   // Pull cloud-synced drafts from Supabase so projects follow the user across phone & desktop
   useEffect(() => {
@@ -2605,8 +2607,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
     const firstThumb =
       v1Segments[0]?.thumbnails?.[0] ?? v2Segments[0]?.thumbnails?.[0] ?? null;
+    skipNextAutosaveRef.current = true;
     setCurrentDraftId(draftId);
     setProjectTitle(cleanTitle);
+    setSaveStatus('saving');
 
     void saveCreateDraftCloud({
       id: draftId,
@@ -2635,18 +2639,24 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       durationSec: totalDurationSec,
       clipCount: totalClips,
       thumbnailUrl: firstThumb,
-    }).then(({ drafts: nextDrafts, cloudProjectId, synced }) => {
-      setDrafts(nextDrafts);
-      if (cloudProjectId) projectIdRef.current = cloudProjectId;
-      toast.success(
-        synced ? `Saved "${cleanTitle}" to cloud` : `Saved draft "${cleanTitle}"`
-      );
-    });
+    })
+      .then(({ drafts: nextDrafts, cloudProjectId, synced }) => {
+        setDrafts(nextDrafts);
+        if (cloudProjectId) projectIdRef.current = cloudProjectId;
+        setSaveStatus(synced ? 'synced' : 'saved');
+        toast.success(
+          synced ? `Saved "${cleanTitle}" to cloud` : `Saved draft "${cleanTitle}"`
+        );
+      })
+      .catch(() => {
+        setSaveStatus('saved');
+      });
   };
 
   const handleOpenDraft = (draft: StudioProjectDraft) => {
     setPlaying(false);
     setExportedStageOpen(false);
+    skipNextAutosaveRef.current = true;
     setV1Segments(draft.v1Segments ?? []);
     setV2Segments(draft.v2Segments ?? []);
     setA1Segments(draft.a1Segments ?? []);
@@ -2668,6 +2678,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setMouthSynced(Boolean(draft.mouthSynced));
     setProjectTitle(draft.title || 'Untitled Project');
     setCurrentDraftId(draft.id);
+    setSaveStatus(draft.cloudProjectId ? 'synced' : 'saved');
     projectIdRef.current = draft.cloudProjectId ?? null;
     setPlayheadSec(0);
     setActiveTrack((draft.v1Segments?.length ?? 0) > 0 ? 'video' : 'audio');
@@ -2694,6 +2705,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const handleDeleteDraft = (draftId: string) => {
     if (currentDraftId === draftId) {
       setCurrentDraftId(null);
+      setSaveStatus('idle');
       projectIdRef.current = null;
     }
     void deleteCreateDraftCloud(draftId).then((nextDrafts) => {
@@ -2712,11 +2724,100 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setBurnCaptions(false);
     setMouthSynced(false);
     setCurrentDraftId(null);
+    setSaveStatus('idle');
     setProjectTitle('Untitled Project');
     projectIdRef.current = null;
     setPlayheadSec(0);
     setDraftsOpen(false);
   };
+
+  // Debounced 4-second autosave whenever a non-empty project with currentDraftId changes
+  useEffect(() => {
+    if (!currentDraftId) return;
+    const totalClips =
+      v1Segments.length + v2Segments.length + a1Segments.length + a2Segments.length;
+    if (totalClips === 0) return;
+
+    if (skipNextAutosaveRef.current) {
+      skipNextAutosaveRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setSaveStatus('saving');
+      const cleanTitle = projectTitle.trim() || 'Untitled Project';
+      const firstThumb =
+        v1Segments[0]?.thumbnails?.[0] ?? v2Segments[0]?.thumbnails?.[0] ?? null;
+
+      void saveCreateDraftCloud({
+        id: currentDraftId,
+        cloudProjectId: projectIdRef.current,
+        title: cleanTitle,
+        updatedAt: new Date().toISOString(),
+        aspect,
+        resolution,
+        canvasFitMode,
+        v2LayoutMode,
+        pipPlacement,
+        v1Segments,
+        v2Segments,
+        a1Segments,
+        a2Segments,
+        captions,
+        burnCaptions,
+        captionStyle,
+        captionPosY,
+        v1Muted,
+        v1MasterVolume,
+        a1MasterVolume,
+        a2MasterVolume,
+        autoDuckA2,
+        mouthSynced,
+        durationSec: totalDurationSec,
+        clipCount: totalClips,
+        thumbnailUrl: firstThumb,
+      })
+        .then(({ drafts: nextDrafts, cloudProjectId, synced }) => {
+          if (cancelled) return;
+          setDrafts(nextDrafts);
+          if (cloudProjectId) projectIdRef.current = cloudProjectId;
+          setSaveStatus(synced ? 'synced' : 'saved');
+        })
+        .catch(() => {
+          if (!cancelled) setSaveStatus('saved');
+        });
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    currentDraftId,
+    projectTitle,
+    aspect,
+    resolution,
+    canvasFitMode,
+    v2LayoutMode,
+    pipPlacement,
+    v1Segments,
+    v2Segments,
+    a1Segments,
+    a2Segments,
+    captions,
+    burnCaptions,
+    captionStyle,
+    captionPosY,
+    v1Muted,
+    v1MasterVolume,
+    a1MasterVolume,
+    a2MasterVolume,
+    autoDuckA2,
+    mouthSynced,
+    totalDurationSec,
+  ]);
 
   const ensureProjectId = async (): Promise<string> => {
     if (projectIdRef.current) return projectIdRef.current;
@@ -4003,7 +4104,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   )
                 }
                 title="Cycle aspect ratio (16:9 · 9:16 · 1:1)"
-                className="sm:hidden px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-ink text-white border border-ink whitespace-nowrap transition-colors"
+                className="sm:hidden min-h-[34px] px-2 py-1.5 rounded-full font-mono text-[10px] font-semibold bg-ink text-white border border-ink whitespace-nowrap transition-colors"
               >
                 {aspect}
               </button>
@@ -4030,7 +4131,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 type="button"
                 onClick={() => setResolution((r) => (r === '1080p' ? '4K' : '1080p'))}
                 title="Toggle export resolution"
-                className="px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border border-line-strong hover:border-ink bg-white text-ink whitespace-nowrap transition-colors"
+                className="min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border border-line-strong hover:border-ink bg-white text-ink whitespace-nowrap transition-colors"
               >
                 {resolution}
               </button>
@@ -4049,7 +4150,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       ? 'Center-cropped (Fill — drag monitor vertically to pan). Click for blurred backdrop (Blur).'
                       : 'Blurred backdrop (Blur). Click to show full frame (Fit).'
                 }
-                className={`px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap transition-colors ${
+                className={`min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-full font-mono text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap transition-colors ${
                   canvasFitMode !== 'fit'
                     ? 'bg-ink text-white border-ink'
                     : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
@@ -4063,7 +4164,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   type="button"
                   onClick={() => setShowSafeZones((prev) => !prev)}
                   title="Toggle 9:16 TikTok / Reels / Shorts safe-zone ghost overlay"
-                  className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full font-mono text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                  className={`inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-1 rounded-full font-mono text-[10px] font-semibold border whitespace-nowrap transition-colors ${
                     showSafeZones
                       ? 'bg-ink text-white border-ink'
                       : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
@@ -4083,7 +4184,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   setMediaTab('visual');
                   setMediaOpen(true);
                 }}
-                className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-0.5 sm:gap-1 min-h-[34px] sm:min-h-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <Plus weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Video</span>
@@ -4096,7 +4197,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   setMediaTab('voice');
                   setMediaOpen(true);
                 }}
-                className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-0.5 sm:gap-1 min-h-[34px] sm:min-h-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <Waveform weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Audio</span>
@@ -4107,7 +4208,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={() => setDraftsOpen(true)}
                 aria-label="Project name and saved drafts"
                 title={`Project: ${projectTitle} — Save or switch drafts`}
-                className="inline-flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <FolderSimple weight="bold" className="w-3 h-3 shrink-0" />
                 <span className="hidden sm:inline max-w-[96px] truncate">
@@ -4115,12 +4216,44 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 </span>
               </button>
 
+              {currentDraftId && saveStatus !== 'idle' && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  title={
+                    saveStatus === 'saving'
+                      ? 'Saving project draft…'
+                      : saveStatus === 'synced'
+                        ? 'Project synced to cloud'
+                        : 'Project saved locally'
+                  }
+                  className="inline-flex items-center gap-1 px-1 sm:px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted whitespace-nowrap shrink-0 select-none"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      saveStatus === 'saving'
+                        ? 'bg-ink/50 animate-pulse'
+                        : saveStatus === 'synced'
+                          ? 'bg-ink'
+                          : 'bg-ink/40'
+                    }`}
+                  />
+                  <span className="hidden sm:inline">
+                    {saveStatus === 'saving'
+                      ? 'Saving…'
+                      : saveStatus === 'synced'
+                        ? 'Synced'
+                        : 'Saved'}
+                  </span>
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={() => setMixOpen(true)}
                 aria-label="Audio mix and auto-ducking"
                 title="Audio Mix & Auto-Duck"
-                className="inline-flex items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[10.5px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors"
               >
                 <SpeakerHigh weight="bold" className="w-3 h-3 shrink-0" />
                 <span>Mix</span>
@@ -4131,11 +4264,18 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 data-wonder-target="create-export-btn"
                 disabled={exporting || syncing}
                 onClick={handleExport}
-                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-0.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors tactile-press"
+                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[34px] sm:min-h-0 px-2.5 sm:px-3.5 py-1.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors tactile-press"
               >
                 <DownloadSimple weight="bold" className="w-3 sm:w-3.5 h-3 sm:h-3.5 shrink-0" />
                 <span>
-                  {exporting ? 'Exporting…' : `Export · ${exportCost}t`}
+                  {exporting ? (
+                    'Exporting…'
+                  ) : (
+                    <>
+                      <span className="sm:hidden">{`Export · ${exportCost}t`}</span>
+                      <span className="hidden sm:inline">{`Export · ${exportCost} tokens`}</span>
+                    </>
+                  )}
                 </span>
               </button>
             </div>
@@ -4259,9 +4399,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 }}
                 aria-label="Restart"
                 title="Restart (00:00)"
-                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink text-ink flex items-center justify-center shrink-0 transition-colors"
+                className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink text-ink flex items-center justify-center shrink-0 transition-colors"
               >
-                <Rewind weight="fill" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                <Rewind weight="fill" className="w-3 h-3" />
               </button>
 
               <button
@@ -4270,9 +4410,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={handleUndo}
                 aria-label="Undo (Ctrl+Z)"
                 title="Undo (Ctrl+Z)"
-                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
+                className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
               >
-                <ArrowCounterClockwise weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                <ArrowCounterClockwise weight="bold" className="w-3 h-3" />
               </button>
 
               <button
@@ -4281,9 +4421,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 onClick={handleRedo}
                 aria-label="Redo (Ctrl+Shift+Z)"
                 title="Redo (Ctrl+Shift+Z)"
-                className="w-6 h-6 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
+                className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 rounded-full border border-line-strong hover:border-ink disabled:opacity-30 text-ink flex items-center justify-center shrink-0 transition-colors"
               >
-                <ArrowClockwise weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                <ArrowClockwise weight="bold" className="w-3 h-3" />
               </button>
 
               <button
@@ -4296,7 +4436,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 }}
                 aria-label={playing ? 'Pause preview (Spacebar)' : 'Play preview inline (Spacebar)'}
                 title={playing ? 'Pause (Spacebar)' : 'Play (Spacebar)'}
-                className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[10.5px] sm:text-[11px] font-semibold shrink-0 transition-colors tactile-press"
+                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[34px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[10.5px] sm:text-[11px] font-semibold shrink-0 transition-colors tactile-press"
               >
                 {playing ? (
                   <>
@@ -4316,7 +4456,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('video')}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'video'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -4331,7 +4471,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('video2')}
-                    className={`px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
+                    className={`min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'video2'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -4348,7 +4488,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       setV2LayoutMode((prev) => (prev === 'cutaway' ? 'pip' : 'cutaway'))
                     }
                     title="Switch V2 overlay between full-frame Cutaway B-roll and corner Picture-in-Picture"
-                    className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border border-line-strong hover:border-ink bg-white font-mono text-[9.5px] sm:text-[10px] font-semibold text-ink whitespace-nowrap transition-colors"
+                    className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full border border-line-strong hover:border-ink bg-white font-mono text-[9.5px] sm:text-[10px] font-semibold text-ink whitespace-nowrap transition-colors"
                   >
                     <PictureInPicture weight="bold" className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                     <span>{v2LayoutMode === 'cutaway' ? 'V2: Cutaway' : 'V2: PiP'}</span>
@@ -4359,7 +4499,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('audio')}
-                    className={`inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-0.5 sm:gap-1 min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'audio'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -4374,7 +4514,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveTrack('audio2')}
-                    className={`px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
+                    className={`min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] whitespace-nowrap transition-colors ${
                       activeTrack === 'audio2'
                         ? 'bg-ink text-white font-semibold'
                         : 'text-ink-secondary hover:text-ink'
@@ -4389,7 +4529,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                     type="button"
                     onClick={() => setBurnCaptions((prev) => !prev)}
                     title="Toggle burning editorial captions into exported MP4"
-                    className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                    className={`inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2 py-1.5 sm:py-0.5 rounded-full font-mono text-[9.5px] sm:text-[10px] font-semibold border whitespace-nowrap transition-colors ${
                       burnCaptions
                         ? 'bg-ink text-white border-ink'
                         : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
@@ -5306,11 +5446,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               >
                 <MagicWand weight="bold" className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 <span className="text-[10px] sm:text-[10.5px] font-semibold leading-none whitespace-nowrap">
-                  {syncing
-                    ? 'Syncing…'
-                    : mouthSynced
-                      ? 'Synced'
-                      : `AI Sync · ${TOKEN_COSTS.createMouthSync}t`}
+                  {syncing ? (
+                    'Syncing…'
+                  ) : mouthSynced ? (
+                    'Synced'
+                  ) : (
+                    <>
+                      <span className="sm:hidden">{`AI Sync · ${TOKEN_COSTS.createMouthSync}t`}</span>
+                      <span className="hidden sm:inline">{`AI Sync · ${TOKEN_COSTS.createMouthSync} tokens`}</span>
+                    </>
+                  )}
                 </span>
               </button>
             </div>

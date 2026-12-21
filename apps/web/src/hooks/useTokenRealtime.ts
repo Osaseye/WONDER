@@ -3,6 +3,17 @@ import { toast } from 'sonner';
 import { getSupabaseClient } from '@/lib/supabase';
 import type { PlanTier, TokenTransaction } from '@/data/billingConfig';
 
+export function formatTransactionTimestamp(value: string | number | Date): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 interface UseTokenRealtimeOptions {
   userId: string | null;
   onBalanceUpdate: (update: { creditsRemaining?: number; tier?: PlanTier }) => void;
@@ -80,7 +91,7 @@ export function useTokenRealtime({
             amount: row.amount,
             type: row.type,
             reason: row.reason,
-            createdAt: new Date(row.created_at).toLocaleDateString(),
+            createdAt: formatTransactionTimestamp(row.created_at),
           };
           onTxRef.current(tx);
           if (row.type === 'refund') {

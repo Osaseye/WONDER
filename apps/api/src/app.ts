@@ -13,8 +13,11 @@ import { projectRoutes } from './modules/projects/routes.js';
 import { voiceRoutes } from './modules/voice/routes.js';
 import { visualRoutes } from './modules/visual/routes.js';
 import { billingRoutes } from './modules/billing/routes.js';
+import { getSupabaseAdmin } from './db/supabase.js';
+import { getInferenceProviderReadiness } from './services/inference.js';
 import {
   InsufficientTokensError,
+  JobRateLimitExceededError,
   TooManyActiveJobsError,
 } from './modules/jobs/service.js';
 import {
@@ -45,6 +48,16 @@ export async function buildApp() {
         limit: err.limit,
       });
     }
+    if (err instanceof JobRateLimitExceededError) {
+      return reply
+        .header('Retry-After', String(err.retryAfterSec))
+        .status(429)
+        .send({
+          error: err.message,
+          code: 'RATE_LIMITED',
+          retryAfterSec: err.retryAfterSec,
+        });
+    }
     const statusCode = (err as { statusCode?: number }).statusCode ?? 500;
     if (statusCode >= 500) {
       reportServerError(`${request.method} ${request.url.split('?')[0]}`, err, {
@@ -70,6 +83,7 @@ export async function buildApp() {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
 
+  // Fast liveness probe (no external I/O)
   app.get('/health', async () => {
     return {
       status: 'ok',
@@ -77,14 +91,92 @@ export async function buildApp() {
       version: '1.0.0',
       pillars: ['Voice', 'Visual', 'Create'],
       integrations: {
-        supabase: isSupabaseConfigured ? 'connected' : 'pending_env',
+        supabase: isSupabaseConfigured ? 'configured' : 'pending_env',
         cloudflareR2: isR2Configured
-          ? `connected (${env.R2_BUCKET})`
+          ? `configured (${env.R2_BUCKET})`
           : `pending_keys (${env.R2_BUCKET})`,
         inferenceProvider: env.INFERENCE_PROVIDER,
       },
       timestamp: new Date().toISOString(),
     };
+  });
+
+  // Deep readiness probe: verifies Supabase connectivity, R2 config, and Modal/inference provider readiness
+  app.get('/ready', async (_request, reply) => {
+    const supabase = getSupabaseAdmin();
+    let supabaseCheck: {
+      ok: boolean;
+      status: 'connected' | 'unconfigured' | 'error';
+      latencyMs?: number;
+      error?: string;
+    };
+
+    if (!isSupabaseConfigured || !supabase) {
+      supabaseCheck = { ok: false, status: 'unconfigured' };
+    } else {
+      const startedAt = Date.now();
+      try {
+        const { error } = await supabase.from('profiles').select('id').limit(1);
+        const latencyMs = Date.now() - startedAt;
+        if (error) {
+          supabaseCheck = {
+            ok: false,
+            status: 'error',
+            latencyMs,
+            error: error.message,
+          };
+        } else {
+          supabaseCheck = {
+            ok: true,
+            status: 'connected',
+            latencyMs,
+          };
+        }
+      } catch (err) {
+        supabaseCheck = {
+          ok: false,
+          status: 'error',
+          latencyMs: Date.now() - startedAt,
+          error: err instanceof Error ? err.message : 'Supabase connectivity check failed',
+        };
+      }
+    }
+
+    const r2Check = {
+      ok: isR2Configured,
+      status: isR2Configured ? ('configured' as const) : ('unconfigured' as const),
+      bucket: env.R2_BUCKET,
+    };
+
+    const voiceReadiness = getInferenceProviderReadiness('voice_tts');
+    const visualReadiness = getInferenceProviderReadiness('visual_face');
+    const createReadiness = getInferenceProviderReadiness('create_export');
+    const inferenceOk =
+      voiceReadiness.ready && visualReadiness.ready && createReadiness.ready;
+
+    const inferenceCheck = {
+      ok: inferenceOk,
+      provider: env.INFERENCE_PROVIDER,
+      pillars: {
+        voice: voiceReadiness,
+        visual: visualReadiness,
+        create: createReadiness,
+      },
+    };
+
+    const ready = supabaseCheck.ok && r2Check.ok && inferenceCheck.ok;
+
+    return reply.status(ready ? 200 : 503).send({
+      status: ready ? 'ready' : 'degraded',
+      brand: 'WONDER API',
+      version: '1.0.0',
+      checks: {
+        supabase: supabaseCheck,
+        r2: r2Check,
+        inference: inferenceCheck,
+      },
+      timestamp: new Date().toISOString(),
+    });
   });
 
   await app.register(authRoutes, { prefix: '/api/v1/auth' });

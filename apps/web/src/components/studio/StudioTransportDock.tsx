@@ -37,6 +37,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [realDurationSec, setRealDurationSec] = useState<number | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const onPauseRef = useRef(onPause);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const effectiveDuration = realDurationSec && realDurationSec > 0 ? realDurationSec : render.durationSec;
@@ -50,7 +51,26 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
     const audio = audioRef.current;
     if (!audio || !render.audioUrl) return;
     if (isPlaying) {
-      audio.play().catch(() => {});
+      let cancelled = false;
+      audio
+        .play()
+        .then(() => {
+          if (!cancelled) setPlaybackError(null);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const isAutoplayBlocked =
+            err instanceof DOMException && err.name === 'NotAllowedError';
+          setPlaybackError(
+            isAutoplayBlocked
+              ? 'Browser blocked automatic playback.'
+              : 'Audio playback failed. Please try again.'
+          );
+          onPauseRef.current();
+        });
+      return () => {
+        cancelled = true;
+      };
     } else {
       audio.pause();
     }
@@ -91,9 +111,42 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
   const progress =
     effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
-  const fmtTime = (s: number) => `00:${String(Math.floor(s)).padStart(2, '0')}`;
+  const formatClock = (totalSeconds: number) => {
+    const clamped =
+      Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;
+    const mins = Math.floor(clamped / 60);
+    const secs = clamped % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const handleRetryPlay = () => {
+    setPlaybackError(null);
+    const audio = audioRef.current;
+    if (audio && render.audioUrl) {
+      if (audio.error) {
+        audio.load();
+      }
+      if (currentTime >= effectiveDuration - 0.1) {
+        setCurrentTime(0);
+        audio.currentTime = 0;
+      }
+      audio
+        .play()
+        .then(() => {
+          setPlaybackError(null);
+          onPlay();
+        })
+        .catch(() => {
+          setPlaybackError('Audio playback failed. Please try again.');
+          onPauseRef.current();
+        });
+      return;
+    }
+    onPlay();
+  };
 
   const handleTogglePlay = () => {
+    setPlaybackError(null);
     if (isPlaying) {
       onPause();
     } else {
@@ -158,8 +211,30 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
           }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onEnded={() => onPauseRef.current()}
+          onError={() => {
+            setPlaybackError('Unable to load audio stream.');
+            onPauseRef.current();
+          }}
           className="hidden"
         />
+      )}
+      {playbackError && (
+        <div
+          role="alert"
+          className="border-b border-line bg-canvas-recessed/70 px-4 sm:px-8 py-1.5"
+        >
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-3 text-xs">
+            <span className="text-ink-secondary truncate">{playbackError}</span>
+            <button
+              type="button"
+              onClick={handleRetryPlay}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[11px] font-semibold transition-colors shrink-0 tactile-press"
+            >
+              <Play weight="fill" className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
       )}
       {/* Mobile Progress Hairline along top edge */}
       <div className="md:hidden absolute top-0 inset-x-0 h-[2px] bg-line">
@@ -210,7 +285,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
               {render.title}
             </div>
             <div className="text-[11px] text-ink-muted truncate">
-              {render.voiceName} · {fmtTime(currentTime)} / {fmtTime(effectiveDuration)}
+              {render.voiceName} · {formatClock(currentTime)} / {formatClock(effectiveDuration)}
             </div>
           </div>
         </div>
@@ -218,7 +293,7 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
         {/* Center: Interactive Waveform Scrubber (Desktop / Tablet) */}
         <div className="hidden md:flex flex-1 items-center gap-3.5 max-w-md">
           <span className="font-mono text-[11px] text-ink-muted tabular-nums w-9 text-right">
-            {fmtTime(currentTime)}
+            {formatClock(currentTime)}
           </span>
 
           <div
@@ -235,20 +310,21 @@ export const StudioTransportDock: React.FC<StudioTransportDockProps> = ({
             {render.bars.map((height, idx) => {
               const barPct = ((idx + 1) / render.bars.length) * 100;
               const passed = barPct <= progress;
+              const clampedHeight = Math.max(12, Math.min(100, Math.round(height)));
               return (
                 <span
                   key={idx}
                   className={`flex-1 rounded-full transition-colors ${
                     passed ? 'bg-ink' : 'bg-line-strong'
                   }`}
-                  style={{ height: `${Math.max(20, Math.round(height * 0.8))}%` }}
+                  style={{ height: `${clampedHeight}%` }}
                 />
               );
             })}
           </div>
 
           <span className="font-mono text-[11px] text-ink-muted tabular-nums w-9">
-            {fmtTime(effectiveDuration)}
+            {formatClock(effectiveDuration)}
           </span>
         </div>
 

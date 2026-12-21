@@ -3,13 +3,11 @@ import { HeroContent } from '@/components/landing/HeroContent';
 import { PrismFieldCanvas } from '@/components/landing/PrismFieldCanvas';
 
 interface HeroSectionProps {
-  onExploreClick?: () => void;
-  onWatchDemoClick?: () => void;
+  onExploreWorkspaceClick?: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
-  onExploreClick,
-  onWatchDemoClick,
+  onExploreWorkspaceClick,
 }) => {
   return (
     <section className="relative w-full min-h-[100dvh] bg-white overflow-hidden flex flex-col justify-between pt-28 pb-10 px-6 sm:px-8 lg:px-10">
@@ -18,10 +16,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
       {/* Center Sanctuary: Pure White Typography Focus */}
       <div className="flex-1 flex items-center justify-center py-10">
-        <HeroContent
-          onExploreClick={onExploreClick}
-          onWatchDemoClick={onWatchDemoClick}
-        />
+        <HeroContent onExploreWorkspaceClick={onExploreWorkspaceClick} />
       </div>
 
       {/* Quiet Bottom Studio Index */}

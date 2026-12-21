@@ -10,8 +10,20 @@ export interface GuideTargetSpec {
   selector: string;
   title: string;
   instruction: string;
+  targetStudio?: 'voice' | 'visual' | 'create' | null;
   prepare?: () => void;
 }
+
+interface PendingStudioSwitch {
+  spec: GuideTargetSpec;
+  targetStudio: 'voice' | 'visual' | 'create';
+}
+
+const STUDIO_LABELS: Record<'voice' | 'visual' | 'create', string> = {
+  voice: 'Voice',
+  visual: 'Visual',
+  create: 'Create',
+};
 
 interface ActiveSpotlight {
   rect: DOMRect;
@@ -59,6 +71,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
   const [hovered, setHovered] = useState(false);
   const [spotlight, setSpotlight] = useState<ActiveSpotlight | null>(null);
   const [activeSelector, setActiveSelector] = useState<string | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<PendingStudioSwitch | null>(null);
 
   // Movable floating icon position
   const [pos, setPos] = useState<{ x: number; y: number }>(getInitialPos);
@@ -94,6 +107,8 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     if (next) {
       setSpotlight(null);
       setActiveSelector(null);
+    } else {
+      setPendingSwitch(null);
     }
     onPromptOpenChange(next);
   };
@@ -112,6 +127,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Pick or Upload Audio',
         instruction:
           'Click Audio here to pick any Voice Studio render or upload an audio file straight from your computer.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -122,6 +138,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Move Clip Earlier or Later',
         instruction:
           'Split or add multiple video/audio clips, then use ← / → here to move the active segment to any other part of the video.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -132,6 +149,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Merge Split Clips',
         instruction:
           'Select Video or Audio, slide near a split seam, and click Merge here to rejoin the ribbon seamlessly.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -142,6 +160,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Delete Frame or Audio Slice',
         instruction:
           'Tap Video or Audio on the curved ribbon, center the slice you want gone, and click Delete here.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -152,6 +171,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Split Video or Audio',
         instruction:
           'Tap either the Video or Audio concave ribbon, swipe to your cut point, and click Split here.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -167,6 +187,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'AI Mouth-Sync',
         instruction:
           'Click AI Mouth-Sync here to lock your audio waveform ribbon directly to speaker mouth movement.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -183,6 +204,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Pick or Upload Video',
         instruction:
           'Click Video here to load a Visual Studio render or upload an MP4/MOV straight from your computer.',
+        targetStudio: 'create',
         prepare: () => onSelectCreate(),
       };
     }
@@ -193,6 +215,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: '02 · Original Video',
         instruction:
           'Upload the original talking video here — your source photo will act out its speech and expressions.',
+        targetStudio: 'visual',
         prepare: () => onSelectVisual(),
       };
     }
@@ -203,6 +226,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: '01 · Source Image',
         instruction:
           'Upload your source face or full-body photo here, pair it with an original video, and click Generate Video.',
+        targetStudio: 'visual',
         prepare: () => onSelectVisual(),
       };
     }
@@ -213,6 +237,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Voice Cloning',
         instruction:
           'Switch here, name your voice, and record a 10-second reference clip or upload clean audio.',
+        targetStudio: 'voice',
         prepare: () => onSelectVoiceTab('clone'),
       };
     }
@@ -223,6 +248,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Voice Conversion',
         instruction:
           'Open Voice Conversion here, drop your vocal take, pick a target voice, and convert.',
+        targetStudio: 'voice',
         prepare: () => onSelectVoiceTab('convert'),
       };
     }
@@ -253,6 +279,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         selector: '[data-wonder-target="delivery-controls"]',
         title: `WONDER Tuned · ${rec.label}`,
         instruction: `${rec.explanation} Click Controls here anytime to inspect or fine-tune.`,
+        targetStudio: 'voice',
         prepare: () => {
           onSelectVoiceTab('tts');
           onApplyVoiceControls?.(rec);
@@ -266,6 +293,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Voice Picker',
         instruction:
           'Click here to switch between starter voices and your cloned profiles.',
+        targetStudio: 'voice',
         prepare: () => onSelectVoiceTab('tts'),
       };
     }
@@ -312,6 +340,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         title: 'Generate Voice',
         instruction:
           'Type your script on the canvas, then click Generate here to render straight to Voice Studio.',
+        targetStudio: 'voice',
         prepare: () => onSelectVoiceTab('tts'),
       };
     }
@@ -321,6 +350,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
       title: 'Script Canvas',
       instruction:
         'Type or paste your script directly here, or switch tabs at the top to use Visual or Create Studio.',
+      targetStudio: 'voice',
       prepare: () => onSelectVoiceTab('tts'),
     };
   };
@@ -354,10 +384,33 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     (import.meta.env.VITE_WONDER_AI_URL as string | undefined) ||
     'https://wonder-ai.inventra.workers.dev';
 
+  const executeGuideSpec = (finalSpec: GuideTargetSpec) => {
+    finalSpec.prepare?.();
+    setPendingSwitch(null);
+    setPromptOpen(false);
+    setHovered(false);
+    setQuery('');
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>(finalSpec.selector);
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        setActiveSelector(finalSpec.selector);
+        setSpotlight({
+          rect,
+          title: finalSpec.title,
+          instruction: finalSpec.instruction,
+        });
+      });
+    });
+  };
+
   const triggerGuide = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || thinking) return;
 
+    setPendingSwitch(null);
     setThinking(true);
     let spec: GuideTargetSpec | null = null;
 
@@ -409,13 +462,18 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
               ? data.target
               : null;
           const fallbackLocal = resolveGuide(trimmed);
+          const resolvedStudio =
+            data.studio === 'voice' || data.studio === 'visual' || data.studio === 'create'
+              ? data.studio
+              : null;
           spec = {
             selector: safeTarget
               ? `[data-wonder-target="${safeTarget}"]`
               : fallbackLocal.selector,
             title: data.title || fallbackLocal.title,
             instruction: data.instruction || fallbackLocal.instruction,
-            prepare: data.studio ? prepare : fallbackLocal.prepare,
+            targetStudio: resolvedStudio ?? fallbackLocal.targetStudio ?? null,
+            prepare: resolvedStudio ? prepare : fallbackLocal.prepare,
           };
         }
       } catch {
@@ -428,24 +486,17 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
     }
 
     const finalSpec = spec ?? resolveGuide(trimmed);
-    finalSpec.prepare?.();
-    setPromptOpen(false);
-    setHovered(false);
-    setQuery('');
+    const nextStudio = finalSpec.targetStudio ?? null;
+    if (
+      (currentStudio === 'create' || currentStudio === 'visual') &&
+      nextStudio &&
+      nextStudio !== currentStudio
+    ) {
+      setPendingSwitch({ spec: finalSpec, targetStudio: nextStudio });
+      return;
+    }
 
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLElement>(finalSpec.selector);
-        if (!el) return;
-        const rect = el.getBoundingClientRect();
-        setActiveSelector(finalSpec.selector);
-        setSpotlight({
-          rect,
-          title: finalSpec.title,
-          instruction: finalSpec.instruction,
-        });
-      });
-    });
+    executeGuideSpec(finalSpec);
   };
 
   const getCalloutPosition = (rect: DOMRect) => {
@@ -716,18 +767,47 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
                 </button>
               </form>
 
-              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
-                {QUICK_ASKS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => triggerGuide(item.query)}
-                    className="px-2.5 py-1 rounded-full border border-line hover:border-ink text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+              {pendingSwitch ? (
+                <div className="pt-2 border-t border-line space-y-2">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-ink">
+                      Switch to {STUDIO_LABELS[pendingSwitch.targetStudio]} Studio?
+                    </p>
+                    <p className="text-[11px] text-ink-secondary leading-relaxed">
+                      “{pendingSwitch.spec.title}” is in {STUDIO_LABELS[pendingSwitch.targetStudio]} Studio. Switching leaves your active {STUDIO_LABELS[currentStudio]} Studio view.
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPendingSwitch(null)}
+                      className="px-3 py-1 rounded-full border border-line-strong hover:border-ink bg-white text-[11px] font-medium text-ink transition-colors"
+                    >
+                      Stay here
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => executeGuideSpec(pendingSwitch.spec)}
+                      className="px-3 py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[11px] font-semibold transition-colors"
+                    >
+                      Switch &amp; show
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
+                  {QUICK_ASKS.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => triggerGuide(item.query)}
+                      className="px-2.5 py-1 rounded-full border border-line hover:border-ink text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })()

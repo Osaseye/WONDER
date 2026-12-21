@@ -1,15 +1,14 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, Play } from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react';
 
 interface HeroContentProps {
-  onExploreClick?: () => void;
-  onWatchDemoClick?: () => void;
+  onExploreWorkspaceClick?: () => void;
 }
 
 export const HeroContent: React.FC<HeroContentProps> = ({
-  onExploreClick,
-  onWatchDemoClick,
+  onExploreWorkspaceClick,
 }) => {
   const reduce = useReducedMotion();
 
@@ -51,25 +50,23 @@ export const HeroContent: React.FC<HeroContentProps> = ({
         transition={{ duration: 0.55, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
         className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 sm:gap-3.5 w-full sm:w-auto max-w-xs sm:max-w-none"
       >
-        <button
-          type="button"
-          onClick={onExploreClick}
+        <Link
+          to="/studio"
           className="group inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-ink hover:bg-accent-hover text-white text-[15px] font-medium transition-colors whitespace-nowrap tactile-press shadow-studio focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
-          <span>Explore Wonder</span>
+          <span>Open Studio</span>
           <ArrowRight
             weight="bold"
             className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5"
           />
-        </button>
+        </Link>
 
         <button
           type="button"
-          onClick={onWatchDemoClick}
+          onClick={onExploreWorkspaceClick}
           className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-white/90 hover:bg-canvas-recessed text-ink border border-line-strong text-[15px] font-medium transition-colors whitespace-nowrap tactile-press focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
-          <Play weight="fill" className="w-3.5 h-3.5 text-ink" />
-          <span>Watch Demo</span>
+          <span>Explore the workspace</span>
         </button>
       </motion.div>
     </div>

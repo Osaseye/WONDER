@@ -214,6 +214,23 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const sourceUploadPromiseRef = useRef<Promise<string | null> | null>(null);
   const drivingUploadPromiseRef = useRef<Promise<string | null> | null>(null);
   const angleUploadPromisesRef = useRef<Record<string, Promise<string | null>>>({});
+  const sourceBlobUrlRef = useRef<string | null>(null);
+  const videoBlobUrlRef = useRef<string | null>(null);
+  const angleBlobUrlsRef = useRef<Record<string, string>>({});
+
+  const revokeBlobUrl = (url: string | null | undefined) => {
+    if (url && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeBlobUrl(sourceBlobUrlRef.current);
+      revokeBlobUrl(videoBlobUrlRef.current);
+      Object.values(angleBlobUrlsRef.current).forEach((url) => revokeBlobUrl(url));
+    };
+  }, []);
 
   // Backup HTTP polling alongside Supabase Realtime WebSocket so GPU renders never stall on dropped WS frames
   useEffect(() => {
@@ -286,8 +303,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const handleSourceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const objUrl = URL.createObjectURL(file);
+    revokeBlobUrl(sourceBlobUrlRef.current);
+    sourceBlobUrlRef.current = objUrl;
     setHasCustomSource(true);
-    setSourcePreview(URL.createObjectURL(file));
+    setSourcePreview(objUrl);
     setSourceName(formatHumanMediaName(file.name, 'Source Photo'));
     setSourceAssetId(null);
     setOutputFile(null);
@@ -310,6 +330,8 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     if (!file || !activeAngleSlot) return;
     const slotId = activeAngleSlot;
     const preview = URL.createObjectURL(file);
+    revokeBlobUrl(angleBlobUrlsRef.current[slotId]);
+    angleBlobUrlsRef.current[slotId] = preview;
 
     setAngleUploads((prev) => ({
       ...prev,
@@ -337,6 +359,8 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const objUrl = URL.createObjectURL(file);
+    revokeBlobUrl(videoBlobUrlRef.current);
+    videoBlobUrlRef.current = objUrl;
     setVideoUrl(objUrl);
     setVideoName(formatHumanMediaName(file.name, 'Driving Video'));
     setDrivingAssetId(null);
@@ -422,6 +446,12 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
       if (started) {
         // Clear uploaded media immediately so users cannot accidentally submit the same job twice
+        revokeBlobUrl(videoBlobUrlRef.current);
+        videoBlobUrlRef.current = null;
+        Object.values(angleBlobUrlsRef.current).forEach((url) => revokeBlobUrl(url));
+        angleBlobUrlsRef.current = {};
+        // Detach sourceBlobUrlRef without revoking while background render uses it as thumbnail
+        sourceBlobUrlRef.current = null;
         setHasCustomSource(false);
         setSourcePreview(scope === 'body' ? visualSourceBody : visualSourceFace);
         setSourceName(scope === 'body' ? 'Source_Body_Full.jpg' : 'Source_Face_Front.jpg');

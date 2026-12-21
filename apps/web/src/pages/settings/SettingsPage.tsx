@@ -1,20 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   ArrowUpRight,
+  ArrowsClockwise,
   Check,
   CircleNotch,
   Coins,
   Eye,
   EyeSlash,
+  HardDrives,
   LockKey,
   ShieldCheck,
   SignOut,
   SlidersHorizontal,
   Trash,
   User,
+  WarningCircle,
   Waveform,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
@@ -44,7 +47,7 @@ import {
   setActiveAccountScope,
 } from '@/lib/accountStorage';
 import { VOICE_CONTROL_PRESETS } from '@/lib/voiceControlAdvisor';
-import { wonderApi } from '@/services/api';
+import { wonderApi, type UploadedMediaAsset } from '@/services/api';
 
 type SettingsSection = 'profile' | 'studio' | 'billing' | 'security';
 
@@ -68,6 +71,20 @@ const LANGUAGES = [
   'Hausa',
   'French',
 ] as const;
+
+interface StorageUsageState {
+  usedBytes: number;
+  quotaBytes: number;
+  tier: string;
+  isAdmin: boolean;
+  assetCount: number;
+}
+
+function formatStorageMb(bytes: number): string {
+  const mb = Math.max(0, bytes) / (1024 * 1024);
+  if (mb >= 100) return `${Math.round(mb).toLocaleString()} MB`;
+  return `${mb.toFixed(1)} MB`;
+}
 
 function loadHiddenPresetCount(): number {
   try {
@@ -112,6 +129,14 @@ export const SettingsPage: React.FC = () => {
   const [balanceLoaded, setBalanceLoaded] = useState<boolean>(false);
   const [transactions, setTransactions] = useState<TokenTransaction[]>([]);
   const [busyBillingId, setBusyBillingId] = useState<string | null>(null);
+
+  // Storage & Media state
+  const [storageUsage, setStorageUsage] = useState<StorageUsageState | null>(null);
+  const [uploadedAssets, setUploadedAssets] = useState<UploadedMediaAsset[]>([]);
+  const [loadingStorage, setLoadingStorage] = useState<boolean>(true);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
+  const [showAllAssets, setShowAllAssets] = useState<boolean>(false);
 
   // Security state
   const [newPassword, setNewPassword] = useState('');
@@ -205,6 +230,76 @@ export const SettingsPage: React.FC = () => {
       .catch(() => {})
       .finally(() => setLoadingVoices(false));
   }, []);
+
+  const fetchStorageData = useCallback(async () => {
+    setLoadingStorage(true);
+    setStorageError(null);
+    try {
+      const [usageRes, assetsRes] = await Promise.all([
+        wonderApi.getStorageUsage(),
+        wonderApi.listAssets().catch(() => ({ assets: [] as UploadedMediaAsset[] })),
+      ]);
+      setStorageUsage(usageRes);
+      setUploadedAssets(assetsRes.assets ?? []);
+    } catch (err) {
+      setStorageError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to load storage usage right now.'
+      );
+    } finally {
+      setLoadingStorage(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      wonderApi.getStorageUsage(),
+      wonderApi.listAssets().catch(() => ({ assets: [] as UploadedMediaAsset[] })),
+    ])
+      .then(([usageRes, assetsRes]) => {
+        if (!active) return;
+        setStorageUsage(usageRes);
+        setUploadedAssets(assetsRes.assets ?? []);
+        setStorageError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStorageError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load storage usage right now.'
+        );
+      })
+      .finally(() => {
+        if (active) setLoadingStorage(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDeleteAsset = async (asset: UploadedMediaAsset) => {
+    if (deletingAssetId) return;
+    setDeletingAssetId(asset.id);
+    try {
+      await wonderApi.deleteAsset(asset.id);
+      setUploadedAssets((prev) => prev.filter((item) => item.id !== asset.id));
+      toast.success(`Deleted "${asset.name}"`);
+      // Refresh storage usage so quota bar reconciles
+      wonderApi
+        .getStorageUsage()
+        .then((usageRes) => setStorageUsage(usageRes))
+        .catch(() => {});
+    } catch (err) {
+      toast.error('Unable to delete asset', {
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setDeletingAssetId(null);
+    }
+  };
 
   const toggleLanguage = (lang: string) => {
     setLanguages((prev) => {
@@ -865,6 +960,177 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Storage & Media Card */}
+              <div className="p-5 rounded-2xl border border-line space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-ink-muted">
+                      <HardDrives weight="bold" className="w-3.5 h-3.5 text-ink" />
+                      <span>Storage &amp; Media</span>
+                    </span>
+                    <div className="text-base font-bold text-ink mt-0.5 tabular-nums">
+                      {loadingStorage && !storageUsage ? (
+                        <span
+                          className="inline-block h-4 w-36 rounded-full bg-line-strong/70 animate-pulse"
+                          aria-label="Loading storage usage"
+                        />
+                      ) : storageUsage ? (
+                        <>
+                          {formatStorageMb(storageUsage.usedBytes)} /{' '}
+                          {storageUsage.isAdmin || storageUsage.quotaBytes <= 0
+                            ? 'Unlimited'
+                            : formatStorageMb(storageUsage.quotaBytes)}
+                        </>
+                      ) : (
+                        'Storage unavailable'
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void fetchStorageData()}
+                    disabled={loadingStorage}
+                    aria-label="Refresh storage usage"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line hover:border-ink text-xs font-medium text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    <ArrowsClockwise
+                      weight="bold"
+                      className={`w-3.5 h-3.5 ${loadingStorage ? 'animate-spin' : ''}`}
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {storageError ? (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl border border-line-strong bg-canvas-recessed flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2 text-xs text-ink-secondary min-w-0">
+                      <WarningCircle weight="fill" className="w-4 h-4 text-ink shrink-0" />
+                      <span className="truncate">{storageError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void fetchStorageData()}
+                      className="px-3 py-1 rounded-full bg-ink hover:bg-accent-hover text-white text-[11px] font-semibold transition-colors shrink-0"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      <div className="h-1.5 w-full bg-line rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-ink transition-all duration-300"
+                          style={{
+                            width: `${
+                              storageUsage && storageUsage.quotaBytes > 0
+                                ? Math.min(
+                                    100,
+                                    Math.round(
+                                      (storageUsage.usedBytes / storageUsage.quotaBytes) * 100
+                                    )
+                                  )
+                                : 0
+                            }%`,
+                          }}
+                        />
+                      </div>
+                      {storageUsage && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted tabular-nums">
+                          <span>
+                            {storageUsage.assetCount}{' '}
+                            {storageUsage.assetCount === 1 ? 'uploaded asset' : 'uploaded assets'}
+                          </span>
+                          <span className="uppercase tracking-[0.08em]">
+                            {storageUsage.tier} tier quota
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Uploaded Assets List */}
+                    <div className="pt-2 border-t border-line space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink">
+                          Uploaded Media Assets ({uploadedAssets.length})
+                        </span>
+                        {uploadedAssets.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllAssets((prev) => !prev)}
+                            className="text-xs font-semibold text-ink hover:underline"
+                          >
+                            {showAllAssets
+                              ? 'Show fewer'
+                              : `Show all (${uploadedAssets.length})`}
+                          </button>
+                        )}
+                      </div>
+
+                      {loadingStorage && uploadedAssets.length === 0 ? (
+                        <div className="py-3 text-xs text-ink-muted font-mono">
+                          Loading uploaded assets…
+                        </div>
+                      ) : uploadedAssets.length === 0 ? (
+                        <div className="py-3 text-xs text-ink-secondary">
+                          No uploaded media assets stored in your workspace yet.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-line border-y border-line">
+                          {(showAllAssets ? uploadedAssets : uploadedAssets.slice(0, 6)).map(
+                            (asset) => {
+                              const isDeleting = deletingAssetId === asset.id;
+                              return (
+                                <div
+                                  key={asset.id}
+                                  className={`py-2.5 flex items-center justify-between gap-3 transition-opacity ${
+                                    isDeleting ? 'opacity-60' : ''
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex items-center gap-2">
+                                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full bg-canvas-recessed border border-line text-ink-secondary shrink-0">
+                                      {asset.kind}
+                                    </span>
+                                    <span className="text-xs font-medium text-ink truncate">
+                                      {asset.name}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={deletingAssetId !== null}
+                                    onClick={() => void handleDeleteAsset(asset)}
+                                    aria-label={
+                                      isDeleting
+                                        ? `Deleting ${asset.name}`
+                                        : `Delete ${asset.name}`
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-line hover:border-ink disabled:opacity-50 text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors shrink-0"
+                                  >
+                                    {isDeleting ? (
+                                      <CircleNotch
+                                        weight="bold"
+                                        className="w-3 h-3 animate-spin text-ink"
+                                      />
+                                    ) : (
+                                      <Trash weight="bold" className="w-3 h-3" />
+                                    )}
+                                    <span>{isDeleting ? 'Deleting…' : 'Delete'}</span>
+                                  </button>
+                                </div>
+                              );
+                            }
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
               <div className="space-y-3">
                 <h2 className="text-sm font-bold text-ink">Monthly Studio Plans</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -885,7 +1151,9 @@ export const SettingsPage: React.FC = () => {
                             </span>
                           </div>
                           <p className="text-xs text-ink-secondary">
-                            {plan.monthlyTokens.toLocaleString()} tokens/mo · {plan.maxResolution}
+                            {plan.monthlyTokens.toLocaleString()}{' '}
+                            {plan.id === 'starter' ? 'welcome tokens' : 'tokens/mo'} ·{' '}
+                            {plan.maxResolution}
                           </p>
                         </div>
                         <button

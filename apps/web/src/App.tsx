@@ -1,16 +1,45 @@
+import { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowRight, CircleNotch } from '@phosphor-icons/react';
 import { WonderToaster } from '@/components/common/WonderToaster';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { LandingPage } from '@/pages/LandingPage';
 import { SignInPage } from '@/pages/auth/SignInPage';
 import { SignUpPage } from '@/pages/auth/SignUpPage';
-import { ForgotPasswordPage } from '@/pages/auth/ForgotPasswordPage';
-import { VerifyOtpPage } from '@/pages/auth/VerifyOtpPage';
-import { ResetPasswordPage } from '@/pages/auth/ResetPasswordPage';
-import { OnboardingPage } from '@/pages/onboarding/OnboardingPage';
-import { StudioPage } from '@/pages/studio/StudioPage';
-import { SettingsPage } from '@/pages/settings/SettingsPage';
+
+const ForgotPasswordPage = lazy(() =>
+  import('@/pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const VerifyOtpPage = lazy(() =>
+  import('@/pages/auth/VerifyOtpPage').then((m) => ({ default: m.VerifyOtpPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import('@/pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage }))
+);
+const OnboardingPage = lazy(() =>
+  import('@/pages/onboarding/OnboardingPage').then((m) => ({ default: m.OnboardingPage }))
+);
+const StudioPage = lazy(() =>
+  import('@/pages/studio/StudioPage').then((m) => ({ default: m.StudioPage }))
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const LegalPage = lazy(() =>
+  import('@/pages/legal/LegalPage').then((m) => ({ default: m.LegalPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[100dvh] bg-white text-ink font-display flex flex-col items-center justify-center gap-4 px-6">
+      <BrandLogo size="sm" />
+      <div className="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.14em] text-ink-secondary">
+        <CircleNotch weight="bold" className="w-3.5 h-3.5 animate-spin text-ink" />
+        <span>Loading workspace…</span>
+      </div>
+    </div>
+  );
+}
 
 function NotFoundPage() {
   return (
@@ -77,20 +106,25 @@ export default function App() {
   return (
     <Router>
       <WonderToaster />
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/signin" element={<SignInPage />} />
-        <Route path="/login" element={<SignInPage />} />
-        <Route path="/signup" element={<SignUpPage />} />
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/verify-otp" element={<VerifyOtpPage />} />
-        <Route path="/enter-otp" element={<VerifyOtpPage />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/onboarding" element={<OnboardingPage />} />
-        <Route path="/studio" element={<StudioPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/signin" element={<SignInPage />} />
+          <Route path="/login" element={<SignInPage />} />
+          <Route path="/signup" element={<SignUpPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/verify-otp" element={<VerifyOtpPage />} />
+          <Route path="/enter-otp" element={<VerifyOtpPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/onboarding" element={<OnboardingPage />} />
+          <Route path="/studio" element={<StudioPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/privacy" element={<LegalPage mode="privacy" />} />
+          <Route path="/terms" element={<LegalPage mode="terms" />} />
+          <Route path="/support" element={<LegalPage mode="support" />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
     </Router>
   );
 }

@@ -79,7 +79,7 @@ export const PricingSection: React.FC = () => {
               </div>
 
               <Link
-                to="/signup"
+                to={`/signup?plan=${plan.id}`}
                 className={`w-full inline-flex items-center justify-center py-3 px-5 rounded-full text-sm font-semibold transition-colors tactile-press whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 ${
                   plan.highlighted
                     ? 'bg-ink hover:bg-accent-hover text-white'
@@ -112,7 +112,7 @@ export const PricingSection: React.FC = () => {
             {WONDER_TOPUP_PACKS.map((pack) => (
               <Link
                 key={pack.id}
-                to="/signup"
+                to={`/signup?pack=${pack.id}`}
                 className="p-5 rounded-2xl border border-line hover:border-ink bg-white flex flex-col justify-between gap-4 transition-colors"
               >
                 <div>

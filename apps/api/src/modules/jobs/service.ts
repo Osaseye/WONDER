@@ -5,7 +5,12 @@ import {
   getInferenceProviderReadiness,
 } from '../../services/inference.js';
 import { calculateJobTokenCost } from '../billing/pricing.js';
-import { getPlanConcurrentJobLimit, isAdminEmail } from '../../config/limits.js';
+import {
+  getPlanConcurrentJobLimit,
+  isStaffRole,
+  RATE_LIMIT_RULES,
+  type RateLimitBucket,
+} from '../../config/limits.js';
 import { reportGpuAlert } from '../../services/observability.js';
 
 export class InsufficientTokensError extends Error {
@@ -36,12 +41,39 @@ export class TooManyActiveJobsError extends Error {
   }
 }
 
+export class JobRateLimitExceededError extends Error {
+  statusCode = 429;
+  retryAfterSec: number;
+  bucket: RateLimitBucket;
+
+  constructor(label: string, retryAfterSec: number, bucket: RateLimitBucket) {
+    super(`Rate limit reached for ${label}. Please wait ${retryAfterSec}s before trying again.`);
+    this.name = 'JobRateLimitExceededError';
+    this.retryAfterSec = retryAfterSec;
+    this.bucket = bucket;
+  }
+}
+
 export interface CreateJobParams {
   userId: string;
   userEmail?: string | null;
+  userRole?: string | null;
   projectId?: string | null;
   type: JobType;
   inputPayload: Record<string, unknown>;
+}
+
+function getRateLimitGroupForJobType(type: JobType): {
+  bucket: RateLimitBucket;
+  jobTypes: JobType[];
+} {
+  if (type === 'visual_face' || type === 'visual_body') {
+    return { bucket: 'visual', jobTypes: ['visual_face', 'visual_body'] };
+  }
+  if (type === 'voice_tts' || type === 'voice_clone' || type === 'voice_convert') {
+    return { bucket: 'voice', jobTypes: ['voice_tts', 'voice_clone', 'voice_convert'] };
+  }
+  return { bucket: 'export', jobTypes: ['create_export', 'mouth_sync', 'create_mouth_sync'] };
 }
 
 export async function createAndDispatchJob(params: CreateJobParams) {
@@ -60,25 +92,69 @@ export async function createAndDispatchJob(params: CreateJobParams) {
   const cost = calculateJobTokenCost(params.type, params.inputPayload);
   let remainingBalance: number | undefined;
 
-  const isAdmin = isAdminEmail(params.userEmail);
-
   if (supabase) {
-    // 0. Enforce concurrent active GPU job cap (bypassed for admin accounts)
-    if (!isAdmin) {
-      const fifteenMinAgo = new Date(Date.now() - 15 * 60_000).toISOString();
-      const [profileRes, activeRes] = await Promise.all([
-        supabase.from('profiles').select('tier').eq('id', params.userId).maybeSingle(),
+    // 0. Load profile tier & role (gracefully handle deployments without profiles.role column)
+    let profileTier: string | null = null;
+    let profileRole: string | null = params.userRole ?? null;
+    const profileWithRole = await supabase
+      .from('profiles')
+      .select('tier, role')
+      .eq('id', params.userId)
+      .maybeSingle();
+
+    if (!profileWithRole.error && profileWithRole.data) {
+      profileTier = (profileWithRole.data as { tier?: string | null }).tier ?? null;
+      profileRole = (profileWithRole.data as { role?: string | null }).role ?? profileRole;
+    } else if (profileWithRole.error) {
+      const fallbackProfile = await supabase
+        .from('profiles')
+        .select('tier')
+        .eq('id', params.userId)
+        .maybeSingle();
+      profileTier = fallbackProfile.data?.tier ?? null;
+    }
+
+    const isStaff = isStaffRole(profileRole, params.userEmail);
+
+    // 0b. Enforce concurrent active GPU job cap AND Supabase-backed sliding-window rate limit (bypassed for staff/admin)
+    if (!isStaff) {
+      const nowMs = Date.now();
+      const fifteenMinAgo = new Date(nowMs - 15 * 60_000).toISOString();
+      const { bucket, jobTypes } = getRateLimitGroupForJobType(params.type);
+      const rateRule = RATE_LIMIT_RULES[bucket];
+      const windowStartIso = new Date(nowMs - rateRule.windowMs).toISOString();
+
+      const [activeRes, windowRes] = await Promise.all([
         supabase
           .from('jobs')
           .select('id', { count: 'exact', head: true })
           .eq('user_id', params.userId)
           .in('status', ['queued', 'processing'])
           .gte('created_at', fifteenMinAgo),
+        supabase
+          .from('jobs')
+          .select('created_at', { count: 'exact' })
+          .eq('user_id', params.userId)
+          .in('type', jobTypes)
+          .gte('created_at', windowStartIso)
+          .order('created_at', { ascending: true })
+          .limit(1),
       ]);
-      const limit = getPlanConcurrentJobLimit(profileRes.data?.tier);
+
+      const limit = getPlanConcurrentJobLimit(profileTier);
       const activeCount = activeRes.count ?? 0;
       if (activeCount >= limit) {
         throw new TooManyActiveJobsError(activeCount, limit);
+      }
+
+      const recentCount = windowRes.count ?? 0;
+      if (recentCount >= rateRule.max) {
+        const oldestRaw = windowRes.data?.[0]?.created_at as string | undefined;
+        const oldestMs = oldestRaw ? Date.parse(oldestRaw) : NaN;
+        const retryAfterSec = Number.isFinite(oldestMs)
+          ? Math.max(1, Math.ceil((oldestMs + rateRule.windowMs - nowMs) / 1000))
+          : Math.max(1, Math.ceil(rateRule.windowMs / 1000));
+        throw new JobRateLimitExceededError(rateRule.label, retryAfterSec, bucket);
       }
     }
 

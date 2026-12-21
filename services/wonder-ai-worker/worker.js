@@ -68,7 +68,48 @@ RESPONSE FORMAT — Return ONLY valid JSON with these exact keys (no markdown fe
 }`;
 
 const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'];
+const MAX_QUERY_LENGTH = 500;
+const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const RATE_LIMIT_MAX_REQUESTS = 25;
+const UPSTREAM_TIMEOUT_MS = 8000;
+const MAX_FALLBACK_ATTEMPTS = 2;
+const ipRequestLog = new Map();
 let roundRobinIndex = 0;
+
+function getClientIp(request) {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp) return cfIp.trim();
+  const xff = request.headers.get('X-Forwarded-For');
+  if (xff) return xff.split(',')[0].trim();
+  return 'unknown';
+}
+
+function checkRateLimit(ip, now = Date.now()) {
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  const existing = ipRequestLog.get(ip) || [];
+  const recent = existing.filter((ts) => ts > cutoff);
+
+  if (ipRequestLog.size > 500) {
+    for (const [key, timestamps] of ipRequestLog.entries()) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) ipRequestLog.delete(key);
+      else ipRequestLog.set(key, active);
+    }
+  }
+
+  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil((recent[0] + RATE_LIMIT_WINDOW_MS - now) / 1000)
+    );
+    ipRequestLog.set(ip, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  ipRequestLog.set(ip, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 function corsHeaders(origin) {
   const allowOrigin =
@@ -121,12 +162,14 @@ async function callGeminiWithKey(apiKey, userPrompt, currentStudio) {
   };
 
   let lastError = 'No Gemini model succeeded';
-  for (const model of MODELS) {
+  const modelsToTry = MODELS.slice(0, MAX_FALLBACK_ATTEMPTS);
+  for (const model of modelsToTry) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (res.ok) {
@@ -174,6 +217,24 @@ export default {
     }
 
     if (request.method === 'POST' && (url.pathname === '/ask' || url.pathname === '/')) {
+      const clientIp = getClientIp(request);
+      const rateLimit = checkRateLimit(clientIp);
+      if (!rateLimit.allowed) {
+        return new Response(
+          JSON.stringify({
+            error: 'Rate limit exceeded. Please wait a few minutes and try again.',
+          }),
+          {
+            status: 429,
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+              'Retry-After': String(rateLimit.retryAfterSec),
+            },
+          }
+        );
+      }
+
       try {
         const body = await request.json();
         const query = String(body?.query || '').trim();
@@ -186,6 +247,18 @@ export default {
           });
         }
 
+        if (query.length > MAX_QUERY_LENGTH) {
+          return new Response(
+            JSON.stringify({
+              error: `Query exceeds maximum length of ${MAX_QUERY_LENGTH} characters`,
+            }),
+            {
+              status: 400,
+              headers: { ...headers, 'Content-Type': 'application/json' },
+            }
+          );
+        }
+
         const keys = getRotatedKeys(env);
         if (keys.length === 0) {
           return new Response(
@@ -195,7 +268,8 @@ export default {
         }
 
         let lastErr = '';
-        for (let i = 0; i < keys.length; i++) {
+        const maxKeyAttempts = Math.min(keys.length, MAX_FALLBACK_ATTEMPTS);
+        for (let i = 0; i < maxKeyAttempts; i++) {
           try {
             const rawJson = await callGeminiWithKey(keys[i], query, currentStudio);
             const cleaned = rawJson.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();

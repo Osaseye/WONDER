@@ -113,3 +113,104 @@ export interface InferenceJob {
   createdAt: string;
   updatedAt: string;
 }
+
+// --- Shared API & Export Contract DTOs ---
+
+export interface CaptionCueDto {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export type PipCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+export interface PipPlacementDto {
+  corner: PipCorner;
+  scalePct: number;
+}
+
+export type V2LayoutMode = 'cutaway' | 'pip';
+export type CanvasFitMode = 'fit' | 'fill' | 'blur';
+export type CaptionStyle = 'pill' | 'outline' | 'minimal';
+
+export interface ExportVideoSegmentDto {
+  segmentId: string;
+  title: string;
+  color: string;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  sourceDurationSec?: number;
+  trimIn: number;
+  trimOut: number;
+  timelineStartSec: number;
+  layoutMode?: V2LayoutMode;
+}
+
+export interface ExportAudioSegmentDto {
+  segmentId: string;
+  title: string;
+  color: string;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  sourceDurationSec?: number;
+  trimIn: number;
+  trimOut: number;
+  timelineStartSec: number;
+  volume: number;
+  muted?: boolean;
+  duckUnderA1?: boolean;
+}
+
+export interface ExportTimelineEdlDto {
+  aspectRatio: AspectRatio;
+  resolution: ExportResolution;
+  v2LayoutMode: V2LayoutMode;
+  pipPlacement?: PipPlacementDto;
+  canvasFitMode: CanvasFitMode;
+  captionStyle: CaptionStyle;
+  captionPosY: number;
+  v1Segments: ExportVideoSegmentDto[];
+  v2Segments: ExportVideoSegmentDto[];
+  a1Segments: ExportAudioSegmentDto[];
+  a2Segments: ExportAudioSegmentDto[];
+  burnCaptions: boolean;
+  captions: CaptionCueDto[];
+  muteV1Audio?: boolean;
+  v1MasterVolume?: number;
+  videoR2Keys?: string[];
+  audioR2Keys?: string[];
+  videoAssetIds?: string[];
+  audioAssetIds?: string[];
+}
+
+export interface NormalizedAssetDto {
+  id: string;
+  userId: string;
+  projectId?: string | null;
+  name: string;
+  kind: AssetKind;
+  mimeType: string;
+  r2Key: string;
+  publicUrl?: string | null;
+  downloadUrl?: string | null;
+  sizeBytes: number;
+  durationSeconds?: number | null;
+  originStudio: StudioType;
+  createdAt: string;
+}
+
+export interface ApiErrorDto {
+  error: string;
+  code?: string;
+  requestId?: string;
+  details?: string;
+  issues?: unknown[];
+  required?: number;
+  available?: number;
+  activeCount?: number;
+  limit?: number;
+}
+

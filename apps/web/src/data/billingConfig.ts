@@ -38,16 +38,16 @@ export const WONDER_PLANS: BillingPlan[] = [
     name: 'Starter',
     priceNgn: 0,
     priceLabel: '₦0',
-    period: '/month',
+    period: 'forever',
     monthlyTokens: 50,
     storageLabel: '500 MB cloud storage',
     maxResolution: '1080p',
-    summary: 'Explore Voice, Visual, and Create Studio with 50 free welcome tokens.',
+    summary: 'Explore Voice, Visual, and Create Studio with 50 one-time welcome tokens.',
     features: [
-      '50 free welcome tokens on signup',
+      '50 one-time welcome tokens on signup (non-renewing)',
       '500 MB cloud media storage',
-      '1080p HD exports & 1 custom voice clone',
-      'AudioSeal provenance watermarking',
+      '1080p HD exports & consent-verified voice cloning',
+      'Flat-block token pricing across Voice, Visual & Create',
     ],
   },
   {
@@ -63,10 +63,10 @@ export const WONDER_PLANS: BillingPlan[] = [
     badge: 'Most popular',
     summary: 'For Nigerian creators, podcasters, YouTubers, and skit makers.',
     features: [
-      '800 tokens every month (rollover up to 200)',
+      '800 monthly tokens (flat-block pricing per render)',
       '15 GB cloud media storage',
-      'Up to 5 consent-verified voice clones',
-      'Face & Full-Body Visual Studio + AI Mouth-Sync',
+      'Consent-verified custom voice cloning',
+      'Face & Full-Body Visual Studio + AI Mouth-Sync (1080p)',
     ],
   },
   {
@@ -77,13 +77,13 @@ export const WONDER_PLANS: BillingPlan[] = [
     period: '/month',
     monthlyTokens: 3500,
     storageLabel: '100 GB cloud storage',
-    maxResolution: '4K',
+    maxResolution: '1080p',
     summary: 'For production teams, agencies, and commercial media houses.',
     features: [
-      '3,500 tokens every month (rollover up to 1,000)',
+      '3,500 monthly tokens (flat-block pricing per render)',
       '100 GB cloud media storage',
-      '4K Ultra HD exports & unlimited voice clones',
-      'Priority GPU inference queue & commercial rights',
+      '1080p HD exports & higher concurrent render capacity',
+      'Full access to Voice, Visual & Create Studio workflows',
     ],
   },
 ];
@@ -123,6 +123,10 @@ export const WONDER_TOPUP_PACKS: TopUpPack[] = [
   },
 ];
 
+/**
+ * Flat-block token pricing per render job (Voice TTS scales per 500-character block;
+ * Voice Convert, Visual Transfer, AI Mouth-Sync, and Create Export charge a flat block per job).
+ */
 export const TOKEN_COSTS = {
   ttsPer500Chars: 2,
   voiceClone: 15,

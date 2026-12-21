@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { env, isR2Configured } from '../../config/env.js';
@@ -43,10 +44,18 @@ const UUID_REGEX =
 
 const STALE_JOB_MS = 12 * 60 * 1000;
 
-async function reconcileStaleJobs(
+function verifyWorkerWebhookSecret(header: string | string[] | undefined): boolean {
+  if (typeof header !== 'string' || !header) return false;
+  const expected = Buffer.from(env.WORKER_WEBHOOK_SECRET, 'utf8');
+  const received = Buffer.from(header, 'utf8');
+  if (expected.length !== received.length) return false;
+  return crypto.timingSafeEqual(expected, received);
+}
+
+async function reconcileStaleJobRows(
   supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
   rows: Array<Record<string, unknown>>
-): Promise<Array<Record<string, unknown>>> {
+): Promise<{ rows: Array<Record<string, unknown>>; reconciledCount: number }> {
   const now = Date.now();
   const staleRows = rows.filter((row) => {
     const status = String(row.status ?? '');
@@ -57,7 +66,7 @@ async function reconcileStaleJobs(
     return Number.isFinite(ts) && now - ts > STALE_JOB_MS;
   });
 
-  if (staleRows.length === 0) return rows;
+  if (staleRows.length === 0) return { rows, reconciledCount: 0 };
 
   const reconciledIds = new Set<string>();
   const nowIso = new Date().toISOString();
@@ -86,30 +95,82 @@ async function reconcileStaleJobs(
         tokenCost: updated.token_cost,
       });
       if (typeof updated.token_cost === 'number' && updated.token_cost > 0) {
-        await supabase.rpc('refund_user_tokens', {
+        const { error: refundErr } = await supabase.rpc('refund_user_tokens', {
           p_user_id: updated.user_id,
           p_amount: updated.token_cost,
           p_reason: `Refund: timed out ${updated.type} job`,
           p_job_id: jobId,
         });
+        if (refundErr) {
+          reportGpuAlert('job_refund_failed', {
+            jobId,
+            userId: updated.user_id,
+            tokenCost: updated.token_cost,
+            error: refundErr.message,
+          });
+        }
       }
     }
   }
 
-  return rows.map((row) =>
-    reconciledIds.has(String(row.id))
-      ? {
-          ...row,
-          status: 'failed',
-          step_message: 'Render timed out',
-          error_message: 'Render timed out on GPU — tokens refunded.',
-          updated_at: nowIso,
-        }
-      : row
-  );
+  return {
+    reconciledCount: reconciledIds.size,
+    rows: rows.map((row) =>
+      reconciledIds.has(String(row.id))
+        ? {
+            ...row,
+            status: 'failed',
+            step_message: 'Render timed out',
+            error_message: 'Render timed out on GPU — tokens refunded.',
+            updated_at: nowIso,
+          }
+        : row
+    ),
+  };
+}
+
+async function reconcileStaleJobs(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  rows: Array<Record<string, unknown>>
+): Promise<Array<Record<string, unknown>>> {
+  const result = await reconcileStaleJobRows(supabase, rows);
+  return result.rows;
 }
 
 export async function jobRoutes(app: FastifyInstance) {
+  // Scheduled/admin reconciliation endpoint: scans stale queued/processing jobs across all users
+  app.post('/reconcile', async (request, reply) => {
+    if (!verifyWorkerWebhookSecret(request.headers['x-wonder-webhook-secret'])) {
+      return reply.status(401).send({ error: 'Invalid worker webhook secret' });
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      return { reconciledCount: 0, mode: 'dev-fallback' };
+    }
+
+    const cutoffIso = new Date(Date.now() - STALE_JOB_MS).toISOString();
+    const { data, error } = await supabase
+      .from('jobs')
+      .select('id, status, updated_at, created_at')
+      .in('status', ['queued', 'processing'])
+      .or(`updated_at.lt.${cutoffIso},and(updated_at.is.null,created_at.lt.${cutoffIso})`)
+      .limit(200);
+
+    if (error) {
+      return reply.status(500).send({
+        error: 'Failed to scan stale jobs',
+        details: error.message,
+      });
+    }
+
+    const { reconciledCount } = await reconcileStaleJobRows(
+      supabase,
+      (data ?? []) as Array<Record<string, unknown>>
+    );
+
+    return { reconciledCount };
+  });
   // List recent jobs for current user
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
     const user = request.authUser!;
@@ -304,8 +365,7 @@ export async function jobRoutes(app: FastifyInstance) {
 
   // Signed GPU Worker Callback Webhook (Modal / RunPod / FFmpeg calls this when done)
   app.post('/:id/webhook', async (request, reply) => {
-    const secret = request.headers['x-wonder-webhook-secret'];
-    if (secret !== env.WORKER_WEBHOOK_SECRET) {
+    if (!verifyWorkerWebhookSecret(request.headers['x-wonder-webhook-secret'])) {
       return reply.status(401).send({ error: 'Invalid worker webhook secret' });
     }
 

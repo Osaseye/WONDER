@@ -15,6 +15,8 @@ import {
   GearSix,
   CircleNotch,
   PencilSimple,
+  MagnifyingGlass,
+  WarningCircle,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioSlideDrawer } from '@/components/common/StudioOverlay';
@@ -100,6 +102,8 @@ function matchesFilter(type: JobRecord['type'], filter: StudioFilter): boolean {
   return type.startsWith('create_');
 }
 
+const CREATIONS_PAGE_SIZE = 15;
+
 export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   open,
   onClose,
@@ -127,9 +131,12 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const reduce = useReducedMotion();
   const [tab, setTab] = useState<'creations' | 'voices' | 'renders'>('creations');
   const [filter, setFilter] = useState<StudioFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(CREATIONS_PAGE_SIZE);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [hasLoadedJobs, setHasLoadedJobs] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [expandedVideoJobId, setExpandedVideoJobId] = useState<string | null>(null);
   const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [editingJobTitle, setEditingJobTitle] = useState('');
@@ -151,11 +158,20 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
 
   const fetchCreations = useCallback(async () => {
     setLoadingJobs(true);
+    setFetchError(null);
     try {
       const res = await wonderApi.listJobs();
       setJobs((res.jobs ?? []).filter((j) => j.type !== 'voice_clone'));
-    } catch {
-      // Keep existing list when offline or unauthenticated
+      setFetchError(null);
+    } catch (err) {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setFetchError(
+        offline
+          ? 'You appear to be offline. Reconnect and retry to load your creations.'
+          : err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load creations right now. Please try again.'
+      );
     } finally {
       setLoadingJobs(false);
       setHasLoadedJobs(true);
@@ -175,11 +191,25 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
       .then((res) => {
         if (active) {
           setJobs((res.jobs ?? []).filter((j) => j.type !== 'voice_clone'));
+          setFetchError(null);
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (active) {
+          const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          setFetchError(
+            offline
+              ? 'You appear to be offline. Reconnect and retry to load your creations.'
+              : err instanceof Error && err.message
+                ? err.message
+                : 'Unable to load creations right now. Please try again.'
+          );
+        }
+      })
       .finally(() => {
-        if (active) setHasLoadedJobs(true);
+        if (active) {
+          setHasLoadedJobs(true);
+        }
       });
     return () => {
       active = false;
@@ -311,14 +341,29 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const savingVisualJobIds = new Set(
     savingVisuals.map((v) => v.jobId).filter((id): id is string => Boolean(id))
   );
+  const normalizedSearch = searchQuery.trim().toLowerCase();
   const visibleSavingVisuals =
-    filter === 'all' || filter === 'visual' ? savingVisuals : [];
-  const filteredJobs = jobs.filter(
-    (j) => !savingVisualJobIds.has(j.id) && matchesFilter(j.type, filter)
-  );
+    filter === 'all' || filter === 'visual'
+      ? savingVisuals.filter((v) => {
+          if (!normalizedSearch) return true;
+          const haystack = `${v.title} ${v.scope === 'body' ? 'full-body transfer' : 'face transfer'}`.toLowerCase();
+          return haystack.includes(normalizedSearch);
+        })
+      : [];
+  const filteredJobs = jobs.filter((j) => {
+    if (savingVisualJobIds.has(j.id) || !matchesFilter(j.type, filter)) return false;
+    if (!normalizedSearch) return true;
+    const rawTitle = j.input_payload?.title ?? j.inputPayload?.title;
+    const customTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+    const typeLabel = JOB_TYPE_LABELS[j.type] ?? j.type;
+    const haystack = `${customTitle} ${typeLabel} ${j.type} ${j.status}`.toLowerCase();
+    return haystack.includes(normalizedSearch);
+  });
+  const paginatedJobs = filteredJobs.slice(0, visibleCount);
+  const hasMoreJobs = filteredJobs.length > visibleCount;
   const isCreationsLoading =
     visibleSavingVisuals.length === 0 &&
-    (!hasLoadedJobs || (loadingJobs && jobs.length === 0));
+    (!hasLoadedJobs || (loadingJobs && jobs.length === 0 && !fetchError));
   const totalCreationCount =
     jobs.filter((j) => !savingVisualJobIds.has(j.id)).length + savingVisuals.length;
   const totalVoiceCount = voices.length + savingVoices.length;
@@ -398,7 +443,10 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => setFilter(f.id)}
+                      onClick={() => {
+                        setFilter(f.id);
+                        setVisibleCount(CREATIONS_PAGE_SIZE);
+                      }}
                       className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                         filter === f.id
                           ? 'bg-ink text-white border-ink'
@@ -424,6 +472,66 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                 </button>
               </div>
 
+              {/* Compact Search Input */}
+              <div className="relative">
+                <MagnifyingGlass
+                  weight="bold"
+                  className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setVisibleCount(CREATIONS_PAGE_SIZE);
+                  }}
+                  placeholder="Search creations by title or type…"
+                  aria-label="Search creations"
+                  className="w-full pl-8 pr-8 py-2 rounded-xl bg-white border border-line text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-ink transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setVisibleCount(CREATIONS_PAGE_SIZE);
+                    }}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink hover:bg-canvas-recessed transition-colors"
+                  >
+                    <X weight="bold" className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Offline / Fetch Error Banner */}
+              {fetchError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-2xl border border-line-strong bg-canvas-recessed flex items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <WarningCircle weight="fill" className="w-4 h-4 text-ink shrink-0 mt-0.5" />
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-semibold text-ink">
+                        Unable to sync creations
+                      </p>
+                      <p className="text-[11px] text-ink-secondary leading-relaxed break-words">
+                        {fetchError}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchCreations()}
+                    disabled={loadingJobs}
+                    className="px-3 py-1.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-50 text-white text-[11px] font-semibold transition-colors shrink-0"
+                  >
+                    {loadingJobs ? 'Retrying…' : 'Retry'}
+                  </button>
+                </div>
+              )}
+
               {isCreationsLoading ? (
                 <div className="divide-y divide-line border-y border-line animate-pulse" aria-busy="true">
                   {[0, 1, 2].map((i) => (
@@ -437,15 +545,34 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                   ))}
                 </div>
               ) : filteredJobs.length === 0 && visibleSavingVisuals.length === 0 ? (
-                <div className="py-12 text-center space-y-2 border-y border-line">
-                  <p className="text-sm font-semibold text-ink">
-                    No {filter === 'all' ? '' : `${filter} `}creations yet
-                  </p>
-                  <p className="text-xs text-ink-secondary max-w-[280px] mx-auto">
-                    Your Voice, Visual, and Create renders saved in your studio appear here for instant replay and download.
-                  </p>
-                </div>
+                fetchError ? null : normalizedSearch ? (
+                  <div className="py-12 text-center space-y-2.5 border-y border-line">
+                    <p className="text-sm font-semibold text-ink">
+                      No matching creations
+                    </p>
+                    <p className="text-xs text-ink-secondary max-w-[280px] mx-auto">
+                      No creations matched &ldquo;{searchQuery.trim()}&rdquo;.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="inline-flex items-center px-3.5 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink transition-colors"
+                    >
+                      Clear search
+                    </button>
+                  </div>
+                ) : (
+                  <div className="py-12 text-center space-y-2 border-y border-line">
+                    <p className="text-sm font-semibold text-ink">
+                      No {filter === 'all' ? '' : `${filter} `}creations yet
+                    </p>
+                    <p className="text-xs text-ink-secondary max-w-[280px] mx-auto">
+                      Your Voice, Visual, and Create renders saved in your studio appear here for instant replay and download.
+                    </p>
+                  </div>
+                )
               ) : (
+                <div className="space-y-4">
                 <div className="divide-y divide-line border-y border-line">
                   {visibleSavingVisuals.map((saving) => {
                     const elapsedSec = Math.max(0, Math.floor((nowMs - saving.startedAt) / 1000));
@@ -487,7 +614,7 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                       </div>
                     );
                   })}
-                  {filteredJobs.map((job) => {
+                  {paginatedJobs.map((job) => {
                     const outUrl = job.output_url ?? job.outputUrl ?? null;
                     const createdRaw = job.created_at ?? job.createdAt;
                     const dateLabel = createdRaw
@@ -707,6 +834,23 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                       </div>
                     );
                   })}
+                </div>
+                {hasMoreJobs && (
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                      Showing {paginatedJobs.length} of {filteredJobs.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleCount((prev) => prev + CREATIONS_PAGE_SIZE)
+                      }
+                      className="px-4 py-1.5 rounded-full border border-line-strong hover:border-ink bg-white text-xs font-semibold text-ink transition-colors"
+                    >
+                      Show more
+                    </button>
+                  </div>
+                )}
                 </div>
               )}
             </motion.div>

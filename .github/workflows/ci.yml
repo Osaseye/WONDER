@@ -1,0 +1,47 @@
+name: WONDER CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    name: Build, Lint, Contract Tests & Worker Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build all workspaces (including API Vercel entry)
+        run: npm run build
+
+      - name: Lint web workspace
+        run: npm run lint --workspace=apps/web
+
+      - name: Run API contract tests
+        env:
+          NODE_ENV: test
+        run: npx tsx --test apps/api/src/modules/projects/export-contract.test.ts
+
+      - name: Syntax check WONDER AI Cloudflare Worker
+        run: node --check services/wonder-ai-worker/worker.js
+
+      - name: Compile check Python Modal inference workers
+        run: python3 -m py_compile services/inference/voice_worker.py services/inference/visual_worker.py services/inference/create_worker.py

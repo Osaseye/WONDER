@@ -10,9 +10,21 @@ const ADMIN_EMAIL_SET = new Set<string>([
     .filter(Boolean),
 ]);
 
+const STAFF_ROLES = new Set<string>(['admin', 'staff']);
+
 export function isAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   return ADMIN_EMAIL_SET.has(email.trim().toLowerCase());
+}
+
+export function isStaffRole(
+  role?: string | null,
+  email?: string | null
+): boolean {
+  if (role && STAFF_ROLES.has(role.trim().toLowerCase())) {
+    return true;
+  }
+  return isAdminEmail(email);
 }
 
 export type PlanTierId = 'starter' | 'creator' | 'studio';
@@ -52,7 +64,7 @@ export function getPlanConcurrentJobLimit(tier?: string | null): number {
 
 export type RateLimitBucket = 'visual' | 'voice' | 'export' | 'captions' | 'upload';
 
-const RATE_LIMIT_RULES: Record<RateLimitBucket, { max: number; windowMs: number; label: string }> = {
+export const RATE_LIMIT_RULES: Record<RateLimitBucket, { max: number; windowMs: number; label: string }> = {
   visual: { max: 5, windowMs: 10 * 60_000, label: 'Visual Studio generations' },
   voice: { max: 20, windowMs: 10 * 60_000, label: 'Voice Studio generations' },
   export: { max: 10, windowMs: 10 * 60_000, label: 'Create Studio exports' },
@@ -65,9 +77,10 @@ const requestLog = new Map<string, number[]>();
 export function checkRateLimit(
   bucket: RateLimitBucket,
   userId: string,
-  email?: string | null
+  email?: string | null,
+  role?: string | null
 ): { allowed: true } | { allowed: false; retryAfterSec: number; message: string } {
-  if (isAdminEmail(email)) {
+  if (isStaffRole(role, email)) {
     return { allowed: true };
   }
 
@@ -97,9 +110,10 @@ export function enforceRateLimit(
   reply: FastifyReply,
   bucket: RateLimitBucket,
   userId: string,
-  email?: string | null
+  email?: string | null,
+  role?: string | null
 ): boolean {
-  const result = checkRateLimit(bucket, userId, email);
+  const result = checkRateLimit(bucket, userId, email, role);
   if (!result.allowed) {
     reply
       .header('Retry-After', String(result.retryAfterSec))

@@ -41,7 +41,10 @@ import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
 import { setActiveAccountScope } from '@/lib/accountStorage';
 import { loadStudioPreferences } from '@/lib/studioSettings';
-import { useTokenRealtime } from '@/hooks/useTokenRealtime';
+import {
+  formatTransactionTimestamp,
+  useTokenRealtime,
+} from '@/hooks/useTokenRealtime';
 import { uploadFileToR2, wonderApi } from '@/services/api';
 import { startStudioWavRecording, type WavRecorderSession } from '@/lib/wavRecorder';
 import {
@@ -82,6 +85,7 @@ type StudioLocationState = {
 } | null;
 
 const MAX_CLONE_RECORD_SECONDS = 60;
+const MAX_TTS_CHARS = 5000;
 const HIDDEN_PRESETS_KEY = 'wonder_hidden_preset_voices';
 
 const SAMPLE_SCRIPTS = [
@@ -165,7 +169,16 @@ export const StudioPage: React.FC = () => {
       ? initialLocationState.initialStudio
       : 'voice';
 
-  const [engine, setEngine] = useState<EngineTab>(initialEngineFromState);
+  const [engine, setEngineState] = useState<EngineTab>(initialEngineFromState);
+  const [visitedEngines, setVisitedEngines] = useState<Record<EngineTab, boolean>>(() => ({
+    voice: initialEngineFromState === 'voice',
+    visual: initialEngineFromState === 'visual',
+    create: initialEngineFromState === 'create',
+  }));
+  const setEngine = useCallback((next: EngineTab) => {
+    setEngineState(next);
+    setVisitedEngines((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
+  }, []);
   const [mobileEngineOpen, setMobileEngineOpen] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('tts');
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -296,7 +309,7 @@ export const StudioPage: React.FC = () => {
               amount: t.amount,
               type: t.type,
               reason: t.reason,
-              createdAt: new Date(t.created_at).toLocaleDateString(),
+              createdAt: formatTransactionTimestamp(t.created_at),
             }))
           );
         }
@@ -329,12 +342,32 @@ export const StudioPage: React.FC = () => {
     []
   );
 
+  const optimisticTxTimestampsRef = useRef<Map<string, number>>(new Map());
+
   const handleRealtimeTransaction = useCallback((tx: TokenTransaction) => {
-    setTokenTransactions((prev) =>
-      prev.some((existing) => existing.id === tx.id)
-        ? prev
-        : [tx, ...prev.slice(0, 24)]
-    );
+    setTokenTransactions((prev) => {
+      if (prev.some((existing) => existing.id === tx.id)) {
+        return prev;
+      }
+      const now = Date.now();
+      const matchIdx = prev.findIndex((existing) => {
+        const isOptimistic =
+          existing.id.startsWith('tx-') || existing.id.startsWith('refund-local-');
+        if (!isOptimistic) return false;
+        if (existing.type !== tx.type || existing.amount !== tx.amount) return false;
+        const createdMs =
+          optimisticTxTimestampsRef.current.get(existing.id) ??
+          Number(existing.id.replace(/^(?:tx|refund-local)-/, ''));
+        return Number.isFinite(createdMs) && Math.abs(now - createdMs) <= 15_000;
+      });
+      if (matchIdx !== -1) {
+        optimisticTxTimestampsRef.current.delete(prev[matchIdx].id);
+        const next = [...prev];
+        next[matchIdx] = tx;
+        return next;
+      }
+      return [tx, ...prev.slice(0, 24)];
+    });
   }, []);
 
   useTokenRealtime({
@@ -357,15 +390,18 @@ export const StudioPage: React.FC = () => {
       });
       return false;
     }
+    const now = Date.now();
+    const optimisticId = `tx-${now}`;
+    optimisticTxTimestampsRef.current.set(optimisticId, now);
     setTokenShortfall(null);
     setTokenBalance((prev) => Math.max(0, prev - cost));
     setTokenTransactions((prev) => [
       {
-        id: `tx-${Date.now()}`,
+        id: optimisticId,
         amount: -cost,
         type: 'deduction',
         reason: actionLabel,
-        createdAt: 'Just now',
+        createdAt: formatTransactionTimestamp(now),
       },
       ...prev.slice(0, 24),
     ]);
@@ -373,14 +409,17 @@ export const StudioPage: React.FC = () => {
   }, []);
 
   const refundLocalOptimistic = useCallback((cost: number, reason: string) => {
+    const now = Date.now();
+    const optimisticId = `refund-local-${now}`;
+    optimisticTxTimestampsRef.current.set(optimisticId, now);
     setTokenBalance((prev) => prev + cost);
     setTokenTransactions((prev) => [
       {
-        id: `refund-local-${Date.now()}`,
+        id: optimisticId,
         amount: cost,
         type: 'refund',
         reason,
-        createdAt: 'Just now',
+        createdAt: formatTransactionTimestamp(now),
       },
       ...prev.slice(0, 24),
     ]);
@@ -436,6 +475,7 @@ export const StudioPage: React.FC = () => {
     ? renders.find((r) => r.id === activeRenderId) ?? null
     : null;
   const estDurationSec = Math.max(1, Math.round(script.trim().length / 13));
+  const remainingTtsChars = Math.max(0, MAX_TTS_CHARS - script.length);
   const ttsTokenCost = getTtsTokenCost(script);
 
   const clonePreviewUrl = useMemo(
@@ -1093,9 +1133,9 @@ export const StudioPage: React.FC = () => {
         >
           {(
             [
-              { id: 'voice', label: 'Voice', tag: 'Live' },
-              { id: 'visual', label: 'Visual', tag: 'P3' },
-              { id: 'create', label: 'Create', tag: 'P4' },
+              { id: 'voice', label: 'Voice' },
+              { id: 'visual', label: 'Visual' },
+              { id: 'create', label: 'Create' },
             ] as const
           ).map((item) => {
             const active = engine === item.id;
@@ -1121,15 +1161,6 @@ export const StudioPage: React.FC = () => {
                   />
                 )}
                 <span className="relative z-10">{item.label}</span>
-                {item.id !== 'voice' && (
-                  <span
-                    className={`relative z-10 font-mono text-[10px] ${
-                      active ? 'text-white/70' : 'text-ink-muted'
-                    }`}
-                  >
-                    {item.tag}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -1172,11 +1203,6 @@ export const StudioPage: React.FC = () => {
                       }`}
                     >
                       <span>{engineLabels[item]} Studio</span>
-                      {item !== 'voice' && (
-                        <span className="font-mono text-[10px] opacity-70">
-                          {item === 'visual' ? 'P3' : 'P4'}
-                        </span>
-                      )}
                     </button>
                   ))}
                 </motion.div>
@@ -1240,6 +1266,7 @@ export const StudioPage: React.FC = () => {
           <button
             type="button"
             onClick={handleUpgrade}
+            aria-label={`${tokenBalance} tokens, manage plan`}
             className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-canvas-recessed hover:bg-line text-[11px] sm:text-xs font-semibold text-ink whitespace-nowrap transition-colors shrink-0"
           >
             <Coins weight="bold" className="w-3.5 h-3.5 shrink-0" />
@@ -1354,7 +1381,8 @@ export const StudioPage: React.FC = () => {
                 <textarea
                   data-wonder-target="script-canvas"
                   value={script}
-                  onChange={(e) => setScript(e.target.value)}
+                  onChange={(e) => setScript(e.target.value.slice(0, MAX_TTS_CHARS))}
+                  maxLength={MAX_TTS_CHARS}
                   placeholder="Write or paste your script directly on the canvas..."
                   aria-label="Script text"
                   className="flex-1 min-h-[180px] w-full resize-none bg-transparent text-ink text-base sm:text-2xl leading-relaxed tracking-[-0.015em] placeholder:text-ink-muted/50 focus:outline-none"
@@ -1400,8 +1428,12 @@ export const StudioPage: React.FC = () => {
                       <span>Controls</span>
                     </button>
 
-                    <span className="hidden md:inline-block font-mono text-[11px] text-ink-muted pl-2 tabular-nums">
-                      {script.length} chars · ~{estDurationSec}s
+                    <span
+                      className={`inline-block font-mono text-[11px] pl-1 sm:pl-2 tabular-nums ${
+                        remainingTtsChars <= 200 ? 'text-ink font-semibold' : 'text-ink-muted'
+                      }`}
+                    >
+                      {remainingTtsChars.toLocaleString()} left · ~{estDurationSec}s
                     </span>
                   </div>
 
@@ -1619,7 +1651,7 @@ export const StudioPage: React.FC = () => {
                     {convertFile ? convertFile : 'Drop or choose a vocal recording'}
                   </span>
                   <span className="font-mono text-[11px] text-ink-muted">
-                    WAV, MP3, or M4A
+                    WAV, MP3, or M4A · Clips over 90s are trimmed to 90s
                   </span>
                 </button>
 
@@ -1663,26 +1695,30 @@ export const StudioPage: React.FC = () => {
           </>
         )}
 
-        {/* VISUAL STUDIO (LIVE UI) */}
-        {engine === 'visual' && (
-          <VisualStudioWorkspace
-            onVisualRendered={(render) =>
-              setVisualRenders((prev) => [render, ...prev])
-            }
-            onStartBackgroundVisual={startBackgroundVisualRender}
-            onOpenInCreate={() => setEngine('create')}
-            onSpendTokens={consumeTokens}
-          />
+        {/* VISUAL STUDIO (LIVE UI — kept mounted across engine switches) */}
+        {visitedEngines.visual && (
+          <div className={engine === 'visual' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+            <VisualStudioWorkspace
+              onVisualRendered={(render) =>
+                setVisualRenders((prev) => [render, ...prev])
+              }
+              onStartBackgroundVisual={startBackgroundVisualRender}
+              onOpenInCreate={() => setEngine('create')}
+              onSpendTokens={consumeTokens}
+            />
+          </div>
         )}
 
-        {/* CREATE STUDIO (LIVE TIMELINE UI) */}
-        {engine === 'create' && (
-          <CreateStudioWorkspace
-            voiceRenders={renders}
-            visualRenders={visualRenders}
-            onSpendTokens={consumeTokens}
-            onRefundTokens={refundLocalOptimistic}
-          />
+        {/* CREATE STUDIO (LIVE TIMELINE UI — kept mounted across engine switches) */}
+        {visitedEngines.create && (
+          <div className={engine === 'create' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}>
+            <CreateStudioWorkspace
+              voiceRenders={renders}
+              visualRenders={visualRenders}
+              onSpendTokens={consumeTokens}
+              onRefundTokens={refundLocalOptimistic}
+            />
+          </div>
         )}
       </main>
 

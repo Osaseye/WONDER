@@ -84,8 +84,13 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a href="#faq" className="hover:text-ink transition-colors">
-                  FAQ &amp; Support
+                  FAQ
                 </a>
+              </li>
+              <li>
+                <Link to="/support" className="hover:text-ink transition-colors">
+                  Support
+                </Link>
               </li>
             </ul>
           </div>
@@ -116,7 +121,18 @@ export const Footer: React.FC = () => {
 
         <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-ink-muted">
           <span>© {new Date().getFullYear()} WONDER. All rights reserved.</span>
-          <span className="font-mono">AudioSeal Provenance Standard</span>
+          <div className="flex flex-wrap items-center gap-5">
+            <Link to="/privacy" className="hover:text-ink transition-colors">
+              Privacy
+            </Link>
+            <Link to="/terms" className="hover:text-ink transition-colors">
+              Terms
+            </Link>
+            <Link to="/support" className="hover:text-ink transition-colors">
+              Support
+            </Link>
+            <span className="font-mono">AudioSeal Provenance Standard</span>
+          </div>
         </div>
       </div>
     </footer>
