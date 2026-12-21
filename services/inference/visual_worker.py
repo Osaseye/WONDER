@@ -276,6 +276,30 @@ class VisualEngine:
                     misc_candidate.write_text(txt, encoding="utf-8")
                     print(f"[WONDER VisualEngine] Patched SAM-2 misc at {misc_candidate}")
 
+        # Guard Wan 2.2's get_aug_mask against empty SAM-2 masks (prevents ValueError in process_pipepline.py)
+        import re
+
+        preprocess_dir = Path(WAN_REPO_DIR) / "wan/modules/animate/preprocess"
+        if preprocess_dir.exists():
+            for py_file in preprocess_dir.glob("*.py"):
+                txt = py_file.read_text(encoding="utf-8")
+                if "def get_aug_mask(" in txt and "# WONDER_EMPTY_MASK_GUARD" not in txt:
+                    patched, count = re.subn(
+                        r"(def get_aug_mask\(\s*([a-zA-Z_]\w*)[^\)]*\):\r?\n)",
+                        (
+                            r"\1"
+                            r"    # WONDER_EMPTY_MASK_GUARD\n"
+                            r"    import numpy as _np\n"
+                            r"    if \2 is None or not _np.any(\2):\n"
+                            r"        return _np.zeros_like(\2) if \2 is not None else \2\n"
+                        ),
+                        txt,
+                        count=1,
+                    )
+                    if count > 0:
+                        py_file.write_text(patched, encoding="utf-8")
+                        print(f"[WONDER VisualEngine] Patched empty-mask guard in get_aug_mask at {py_file}")
+
         print(
             f"[WONDER VisualEngine] Wan 2.2-Animate-14B container ready on {self.gpu_name} "
             f"(weights cached: {self.ckpt_ready})"
