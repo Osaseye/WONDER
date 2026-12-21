@@ -2,6 +2,7 @@ import { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CircleNotch } from '@phosphor-icons/react';
 import { WonderToaster } from '@/components/common/WonderToaster';
+import { ScrollToTop } from '@/components/common/ScrollToTop';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { LandingPage } from '@/pages/LandingPage';
 import { SignInPage } from '@/pages/auth/SignInPage';
@@ -105,6 +106,7 @@ function NotFoundPage() {
 export default function App() {
   return (
     <Router>
+      <ScrollToTop />
       <WonderToaster />
       <Suspense fallback={<RouteLoadingFallback />}>
         <Routes>
