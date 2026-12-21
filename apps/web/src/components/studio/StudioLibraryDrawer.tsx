@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -139,6 +139,8 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
   const [deletingJobIds, setDeletingJobIds] = useState<Record<string, boolean>>({});
   const [deletingVoiceIds, setDeletingVoiceIds] = useState<Record<string, boolean>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+  const [refreshedUrls, setRefreshedUrls] = useState<Record<string, string>>({});
+  const refreshedIdsRef = useRef<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -683,7 +685,22 @@ export const StudioLibraryDrawer: React.FC<StudioLibraryDrawerProps> = ({
                           <video
                             controls
                             playsInline
-                            src={outUrl}
+                            src={refreshedUrls[job.id] ?? outUrl}
+                            onError={() => {
+                              if (refreshedIdsRef.current.has(job.id)) return;
+                              refreshedIdsRef.current.add(job.id);
+                              void wonderApi
+                                .refreshJobMediaUrl(job.id)
+                                .then((res) => {
+                                  if (res.url) {
+                                    setRefreshedUrls((prev) => ({
+                                      ...prev,
+                                      [job.id]: res.url,
+                                    }));
+                                  }
+                                })
+                                .catch(() => {});
+                            }}
                             className="w-full rounded-xl border border-line bg-black aspect-video mt-2"
                           />
                         )}

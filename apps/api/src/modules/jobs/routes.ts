@@ -1,9 +1,29 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { env } from '../../config/env.js';
+import { env, isR2Configured } from '../../config/env.js';
 import { getSupabaseAdmin } from '../../db/supabase.js';
+import { createPresignedDownloadUrl } from '../../services/r2.js';
 import { requireAuth } from '../auth/middleware.js';
 import { reportGpuAlert } from '../../services/observability.js';
+
+function extractOwnedR2KeyFromUrl(
+  url: string | null | undefined,
+  userId: string
+): string | null {
+  if (!url || !userId) return null;
+  try {
+    const parsed = new URL(url);
+    const decoded = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+    const needle = `users/${userId}/`;
+    const idx = decoded.indexOf(needle);
+    if (idx >= 0) {
+      return decoded.slice(idx);
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
 
 const webhookSchema = z.object({
   status: z.enum(['processing', 'completed', 'failed']),
@@ -228,6 +248,58 @@ export async function jobRoutes(app: FastifyInstance) {
     }
 
     return { deleted: true, id };
+  });
+
+  // Mint a fresh owner-checked signed R2 playback URL for a completed job (even after 24h link expiry)
+  app.get('/:id/media-url', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase || !isR2Configured) {
+      return reply.status(503).send({ error: 'Media refresh service unavailable' });
+    }
+
+    const { data: job, error } = await supabase
+      .from('jobs')
+      .select('id, output_url, output_asset_id')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error || !job) {
+      return reply.status(404).send({ error: 'Creation not found' });
+    }
+
+    let r2Key: string | null = null;
+    if (job.output_asset_id) {
+      const { data: asset } = await supabase
+        .from('assets')
+        .select('r2_key')
+        .eq('id', job.output_asset_id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (asset?.r2_key) r2Key = String(asset.r2_key);
+    }
+
+    if (!r2Key) {
+      r2Key = extractOwnedR2KeyFromUrl(job.output_url as string | null, user.id);
+    }
+
+    if (!r2Key) {
+      if (job.output_url) {
+        return { url: job.output_url, refreshed: false };
+      }
+      return reply.status(404).send({ error: 'No stored media key found for this creation' });
+    }
+
+    const freshUrl = await createPresignedDownloadUrl(r2Key, 3600);
+    await supabase
+      .from('jobs')
+      .update({ output_url: freshUrl, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    return { url: freshUrl, refreshed: true, expiresInSeconds: 3600 };
   });
 
   // Signed GPU Worker Callback Webhook (Modal / RunPod / FFmpeg calls this when done)

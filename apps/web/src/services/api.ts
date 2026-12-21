@@ -399,6 +399,11 @@ export const wonderApi = {
       method: 'DELETE',
     }),
 
+  refreshJobMediaUrl: (jobId: string) =>
+    apiRequest<{ url: string; refreshed: boolean; expiresInSeconds?: number }>(
+      `/api/v1/jobs/${jobId}/media-url`
+    ),
+
   getBillingBalance: () =>
     apiRequest<{
       tier: 'starter' | 'creator' | 'studio';

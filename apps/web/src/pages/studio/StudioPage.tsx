@@ -2079,6 +2079,7 @@ export const StudioPage: React.FC = () => {
 
       {/* Spatial Real-Time WONDER AI Guide */}
       <StudioAssistant
+        currentStudio={engine}
         promptOpen={assistantOpen}
         onPromptOpenChange={setAssistantOpen}
         onApplyVoiceControls={applyVoiceControlPreset}

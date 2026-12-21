@@ -5,22 +5,22 @@ const FAQS = [
   {
     question: 'What is available in WONDER right now?',
     answer:
-      'Voice Studio is currently live in soft launch, supporting studio text-to-speech, consent-verified voice cloning, voice conversion, and automatic AudioSeal watermarking.',
+      'All three studios are live: Voice Studio (studio text-to-speech, consent-based voice cloning, and voice conversion), Visual Studio (Wan 2.2-Animate face and full-body video generation), and Create Studio (curved multi-track timeline editing, auto-captions, and cloud MP4 export).',
   },
   {
-    question: 'When do Visual Studio and Create Studio launch?',
+    question: 'How do tokens and plans work?',
     answer:
-      'Visual Studio (Phase 3) and Create Studio (Phase 4) are rolling out sequentially. Creator and Studio plans receive priority early access as each engine enters preview.',
+      'New accounts start with free welcome tokens to test the workspace. Each action shows its exact token price upfront before you run it, and failed cloud renders automatically refund tokens.',
   },
   {
     question: 'Can I pay in Naira with local cards or bank transfer?',
     answer:
-      'Yes. All plans are billed cleanly in Nigerian Naira (₦) with support for local cards and direct bank transfers so you never worry about FX fluctuations.',
+      'Yes. Paid plans and top-up packs are priced in Nigerian Naira (₦) via Paystack with support for local cards and bank transfers.',
   },
   {
     question: 'Can I use WONDER outputs in commercial productions?',
     answer:
-      'Yes. Outputs generated on Creator and Studio plans include full commercial usage rights, provided any cloned voices are backed by verified speaker consent.',
+      'Yes. Outputs generated on paid plans may be used commercially, provided any cloned voices or likenesses are backed by explicit authorization from the speaker or subject.',
   },
 ];
 

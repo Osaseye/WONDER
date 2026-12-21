@@ -4,7 +4,7 @@ import { Toaster } from 'sonner';
 export const WonderToaster: React.FC = () => {
   return (
     <Toaster
-      position="bottom-right"
+      position="top-right"
       theme="light"
       toastOptions={{
         unstyled: true,

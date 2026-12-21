@@ -20,6 +20,7 @@ interface ActiveSpotlight {
 }
 
 interface StudioAssistantProps {
+  currentStudio: 'voice' | 'visual' | 'create';
   onSelectVoiceTab: (mode: 'tts' | 'clone' | 'convert') => void;
   onSelectVisual: () => void;
   onSelectCreate: () => void;
@@ -44,6 +45,7 @@ function getInitialPos() {
 }
 
 export const StudioAssistant: React.FC<StudioAssistantProps> = ({
+  currentStudio,
   onSelectVoiceTab,
   onSelectVisual,
   onSelectCreate,
@@ -382,7 +384,7 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
         const res = await fetch(`${WONDER_AI_URL.replace(/\/$/, '')}/ask`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: trimmed }),
+          body: JSON.stringify({ query: trimmed, currentStudio }),
         });
 
         if (res.ok) {
@@ -402,10 +404,14 @@ export const StudioAssistant: React.FC<StudioAssistantProps> = ({
             }
           };
 
+          const safeTarget =
+            typeof data.target === 'string' && /^[a-z0-9_-]{1,64}$/i.test(data.target)
+              ? data.target
+              : null;
           const fallbackLocal = resolveGuide(trimmed);
           spec = {
-            selector: data.target
-              ? `[data-wonder-target="${data.target}"]`
+            selector: safeTarget
+              ? `[data-wonder-target="${safeTarget}"]`
               : fallbackLocal.selector,
             title: data.title || fallbackLocal.title,
             instruction: data.instruction || fallbackLocal.instruction,

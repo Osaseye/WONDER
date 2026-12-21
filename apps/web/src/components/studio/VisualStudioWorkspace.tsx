@@ -129,13 +129,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       // ignore storage errors
     }
   };
-  const [identityPreservation, setIdentityPreservation] = useState(90);
-  const [transferStrength, setTransferStrength] = useState(85);
-  const [lipSyncLock, setLipSyncLock] = useState(true);
-  const [temporalConsistency, setTemporalConsistency] = useState(true);
-  const [resolution, setResolution] = useState<'1080p' | '4K'>(
-    () => loadStudioPreferences().defaultVideoResolution
-  );
+  const identityPreservation = 90;
+  const transferStrength = 85;
+  const lipSyncLock = true;
+  const temporalConsistency = true;
+  const [resolution, setResolution] = useState<'1080p' | '4K'>(() => {
+    const pref = loadStudioPreferences().defaultVideoResolution;
+    return pref === '4K' ? '1080p' : pref;
+  });
 
   // Render & Real-Time WebSocket GPU Progress
   const [rendering, setRendering] = useState(false);
@@ -342,13 +343,19 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     setOutputFile(null);
     setOutputPreviewOpen(false);
 
-    // Probe real video duration for accurate ETA countdown in Library
+    // Probe real video duration for accurate ETA countdown in Library (worker processes up to 16s)
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.src = objUrl;
     probe.onloadedmetadata = () => {
       if (Number.isFinite(probe.duration) && probe.duration > 0.5) {
-        setDrivingDurationSec(Math.min(180, Math.round(probe.duration)));
+        const rawSec = Math.round(probe.duration);
+        setDrivingDurationSec(Math.min(16, rawSec));
+        if (rawSec > 16) {
+          toast('Video exceeds 16s limit', {
+            description: 'The first 16 seconds will be rendered on GPU.',
+          });
+        }
       }
       probe.src = '';
     };
@@ -359,7 +366,12 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         toast.success('Driving video uploaded');
         return asset.id;
       })
-      .catch(() => null);
+      .catch((err) => {
+        toast.error('Driving video upload failed', {
+          description: err instanceof Error ? err.message : 'Please try uploading again.',
+        });
+        return null;
+      });
     drivingUploadPromiseRef.current = p;
   };
 
@@ -1249,83 +1261,39 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             </div>
 
             <div className="space-y-4">
-              <div>
-                <div className="flex justify-between text-xs mb-1.5">
-                  <span className="font-medium text-ink">Identity Preservation</span>
-                  <span className="font-mono text-ink-secondary tabular-nums">
-                    {identityPreservation}%
-                  </span>
+              <div className="p-3.5 rounded-2xl bg-canvas-recessed border border-line space-y-2 text-xs text-ink-secondary">
+                <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-muted">
+                  Active Engine · Wan 2.2-Animate-14B
                 </div>
-                <input
-                  type="range"
-                  min={50}
-                  max={100}
-                  step={5}
-                  value={identityPreservation}
-                  onChange={(e) => setIdentityPreservation(parseInt(e.target.value, 10))}
-                  className="w-full accent-ink"
-                />
+                <p className="leading-relaxed">
+                  Runs automatic identity replacement, Relighting LoRA, and 16 fps motion alignment on H100 GPU. Clips longer than 16s are trimmed to the first 16s.
+                </p>
               </div>
 
-              <div>
-                <div className="flex justify-between text-xs mb-1.5">
-                  <span className="font-medium text-ink">
-                    {scope === 'body' ? 'Pose & Motion Transfer' : 'Expression Transfer'}
-                  </span>
-                  <span className="font-mono text-ink-secondary tabular-nums">
-                    {transferStrength}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={40}
-                  max={100}
-                  step={5}
-                  value={transferStrength}
-                  onChange={(e) => setTransferStrength(parseInt(e.target.value, 10))}
-                  className="w-full accent-ink"
-                />
-              </div>
-
-              <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
-                <span className="text-xs font-medium text-ink">Lip-Sync Alignment</span>
-                <input
-                  type="checkbox"
-                  checked={lipSyncLock}
-                  onChange={(e) => setLipSyncLock(e.target.checked)}
-                  className="w-4 h-4 accent-ink rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <span className="text-xs font-medium text-ink">Temporal Consistency</span>
-                <input
-                  type="checkbox"
-                  checked={temporalConsistency}
-                  onChange={(e) => setTemporalConsistency(e.target.checked)}
-                  className="w-4 h-4 accent-ink rounded"
-                />
-              </label>
-
-              <div className="pt-2 border-t border-line">
+              <div className="pt-1">
                 <span className="block text-xs font-medium text-ink mb-2">
                   Output Resolution
                 </span>
                 <div className="grid grid-cols-2 gap-2">
-                  {(['1080p', '4K'] as const).map((res) => (
-                    <button
-                      key={res}
-                      type="button"
-                      onClick={() => setResolution(res)}
-                      className={`py-2 px-3 rounded-full text-xs font-mono font-medium border transition-colors ${
-                        resolution === res
-                          ? 'bg-ink text-white border-ink'
-                          : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
-                      }`}
-                    >
-                      {res}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setResolution('1080p')}
+                    className={`py-2 px-3 rounded-full text-xs font-mono font-medium border transition-colors ${
+                      resolution === '1080p'
+                        ? 'bg-ink text-white border-ink'
+                        : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
+                    }`}
+                  >
+                    1080p HD
+                  </button>
+                  <button
+                    type="button"
+                    disabled
+                    title="4K upscaling is coming soon"
+                    className="py-2 px-3 rounded-full text-xs font-mono font-medium border border-line bg-canvas-recessed text-ink-muted cursor-not-allowed"
+                  >
+                    4K · Soon
+                  </button>
                 </div>
               </div>
             </div>
