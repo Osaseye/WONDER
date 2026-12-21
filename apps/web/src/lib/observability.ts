@@ -1,6 +1,10 @@
 import * as Sentry from '@sentry/react';
 
 const SENTRY_DSN = (import.meta.env.VITE_SENTRY_DSN as string | undefined)?.trim() || '';
+const API_BASE = (
+  (import.meta.env.VITE_API_URL as string | undefined) ||
+  'https://wonder-api-eight.vercel.app'
+).replace(/\/$/, '');
 
 const SENSITIVE_ROUTES = [
   '/signin',
@@ -63,6 +67,7 @@ export function initFrontendObservability(): void {
 
     Sentry.init({
       dsn: SENTRY_DSN,
+      tunnel: `${API_BASE}/api/v1/observability/sentry-tunnel`,
       environment: import.meta.env.MODE,
       integrations: onSensitiveRoute
         ? [Sentry.browserTracingIntegration()]

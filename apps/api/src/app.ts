@@ -13,6 +13,7 @@ import { projectRoutes } from './modules/projects/routes.js';
 import { voiceRoutes } from './modules/voice/routes.js';
 import { visualRoutes } from './modules/visual/routes.js';
 import { billingRoutes } from './modules/billing/routes.js';
+import { observabilityRoutes } from './modules/observability/routes.js';
 import { getSupabaseAdmin } from './db/supabase.js';
 import { getInferenceProviderReadiness } from './services/inference.js';
 import {
@@ -186,6 +187,7 @@ export async function buildApp() {
   await app.register(voiceRoutes, { prefix: '/api/v1/voice' });
   await app.register(visualRoutes, { prefix: '/api/v1/visual' });
   await app.register(billingRoutes, { prefix: '/api/v1/billing' });
+  await app.register(observabilityRoutes, { prefix: '/api/v1/observability' });
 
   return app;
 }

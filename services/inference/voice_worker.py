@@ -185,8 +185,9 @@ def _encode_audio_bytes(samples, sample_rate: int, fmt: str) -> tuple[bytes, str
 
     arr = np.asarray(samples, dtype=np.float32).squeeze()
     peak = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
-    if peak > 0.98:
-        arr = arr * (0.95 / peak)
+    if peak > 1e-4:
+        arr = arr * (0.94 / peak)
+    arr = np.clip(arr, -0.98, 0.98)
 
     # Apply tiny 15ms fade-in to prevent any synthesis start click
     fade_len = min(int(sample_rate * 0.015), arr.size // 4)
@@ -811,7 +812,7 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
                 "--output",
                 str(out_dir),
                 "--diffusion-steps",
-                "30",
+                "40",
                 "--length-adjust",
                 "1.0",
                 "--inference-cfg-rate",

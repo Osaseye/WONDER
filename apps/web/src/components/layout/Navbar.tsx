@@ -73,7 +73,7 @@ export const Navbar: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
                           <span>Voice Studio</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                             Live
                           </span>
                         </div>
@@ -94,7 +94,7 @@ export const Navbar: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
                           <span>Visual Studio</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                             Live
                           </span>
                         </div>
@@ -115,7 +115,7 @@ export const Navbar: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
                           <span>Create Studio</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                             Live
                           </span>
                         </div>
@@ -136,7 +136,7 @@ export const Navbar: React.FC = () => {
                       <div className="min-w-0">
                         <div className="text-ink text-[14px] font-semibold flex items-center gap-2">
                           <span>WONDER AI</span>
-                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                          <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                             Live
                           </span>
                         </div>
@@ -257,7 +257,7 @@ export const Navbar: React.FC = () => {
                   className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
                   <span>Voice Studio</span>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                     Live
                   </span>
                 </a>
@@ -267,7 +267,7 @@ export const Navbar: React.FC = () => {
                   className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
                   <span>Visual Studio</span>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                     Live
                   </span>
                 </a>
@@ -277,7 +277,7 @@ export const Navbar: React.FC = () => {
                   className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
                   <span>Create Studio</span>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                     Live
                   </span>
                 </a>
@@ -287,7 +287,7 @@ export const Navbar: React.FC = () => {
                   className="flex items-center justify-between text-sm font-medium text-ink py-1.5"
                 >
                   <span>WONDER AI</span>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-live-soft text-live border border-live-border">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-canvas-recessed text-ink-secondary border border-line">
                     Live
                   </span>
                 </a>

@@ -327,8 +327,10 @@ class VisualEngine:
                         str(driving_raw),
                         "-t",
                         str(max_dur_sec),
-                        "-r",
-                        "16",
+                        "-vf",
+                        "fps=16",
+                        "-vsync",
+                        "cfr",
                         "-c:v",
                         "libx264",
                         "-preset",
@@ -371,12 +373,12 @@ class VisualEngine:
                 ckpt_dir = _ensure_wan_weights()
                 self.ckpt_ready = True
 
-                # Match resolution_area to driving video orientation (540x960 / 960x540 gives ~3x faster H100 attention)
+                # Match resolution_area to driving video orientation (720x1280 / 1280x720 for crisp facial detail on H100)
                 vid_w, vid_h, _vid_dur = _probe_video_meta(driving_path)
                 if vid_h > vid_w:
-                    res_w, res_h = "540", "960"
+                    res_w, res_h = "720", "1280"
                 else:
-                    res_w, res_h = "960", "540"
+                    res_w, res_h = "1280", "720"
 
                 proc_dir = tmp / "process_results"
                 proc_dir.mkdir(parents=True, exist_ok=True)
@@ -477,9 +479,9 @@ class VisualEngine:
                     "--src_root_path",
                     str(proc_dir),
                     "--refert_num",
-                    "1",
+                    "5",
                     "--sample_steps",
-                    "12",
+                    "20",
                     "--offload_model",
                     "False",
                     "--convert_model_dtype",
@@ -581,7 +583,7 @@ class VisualEngine:
                         "-preset",
                         "fast",
                         "-crf",
-                        "18",
+                        "17",
                         "-c:a",
                         "aac",
                         "-b:a",
