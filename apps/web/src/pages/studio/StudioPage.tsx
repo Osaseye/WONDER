@@ -801,6 +801,15 @@ export const StudioPage: React.FC = () => {
 
   const startBackgroundVisualRender = useCallback(
     (req: BackgroundVisualRequest): boolean => {
+      // X01 client boundary: match API gate — do not charge tokens for unverified 1080p/4K tiers.
+      const verifiedVisualResolutions: ReadonlyArray<'1080p' | '4K'> = [];
+      if (!verifiedVisualResolutions.includes(req.resolution)) {
+        toast.error('Visual resolution tier unavailable', {
+          description: `${req.resolution} is disabled until a verified output tier matches the active engine (max 720p native). No tokens were charged.`,
+        });
+        return false;
+      }
+
       const actionLabel = `${req.scope === 'body' ? 'Full-Body' : 'Face'} Transfer (${req.resolution})`;
       if (!consumeTokens(req.cost, actionLabel)) {
         return false;

@@ -189,7 +189,9 @@ const videoSegmentSchema = z
     trimIn: z.number().nonnegative().default(0),
     trimOut: z.number().positive().default(5),
     timelineStartSec: z.number().nonnegative().default(0),
+    playbackRate: z.number().positive().max(4).optional(),
     layoutMode: z.enum(['cutaway', 'pip']).optional(),
+    isFreezeFrame: z.boolean().optional(),
   })
   .passthrough();
 
@@ -205,6 +207,7 @@ const audioSegmentSchema = z
     trimIn: z.number().nonnegative().default(0),
     trimOut: z.number().positive().default(5),
     timelineStartSec: z.number().nonnegative().default(0),
+    playbackRate: z.number().positive().max(4).optional(),
     volume: z.number().min(0).max(200).default(1),
     muted: z.boolean().optional(),
     duckUnderA1: z.boolean().optional(),
@@ -240,6 +243,8 @@ const exportPayloadSchema = z
     captions: z.array(captionCueSchema).default([]),
     muteV1Audio: z.boolean().optional(),
     v1MasterVolume: z.number().min(0).max(2).optional(),
+    /** @deprecated Legacy read-only fallback accepted only when `v1MasterVolume` is absent. */
+    v1Volume: z.number().min(0).max(200).optional(),
     videoR2Keys: z.array(z.string()).optional(),
     audioR2Keys: z.array(z.string()).optional(),
     videoAssetIds: z.array(z.string()).optional(),
@@ -255,6 +260,295 @@ const autoCaptionsSchema = z.object({
   videoR2Key: z.string().nullable().optional(),
   videoUrl: z.string().nullable().optional(),
 });
+
+export type ExportValidationCode =
+  | 'INCOMPLETE_UPLOAD'
+  | 'UNSUPPORTED_FREEZE_FRAME'
+  | 'MISSING_SOURCE'
+  | 'INVALID_TRIM_RANGE'
+  | 'NARRATION_EXCEEDS_PICTURE';
+
+export type ExportRecoveryAction =
+  | 'retry'
+  | 'relink'
+  | 'remove'
+  | 'trim_to_picture'
+  | 'extend_picture';
+
+export interface ServerExportValidationIssue {
+  code: ExportValidationCode;
+  track: 'v1' | 'v2' | 'a1' | 'a2';
+  segmentId: string;
+  title: string;
+  message: string;
+  recoveryActions: ExportRecoveryAction[];
+  pictureEndSec?: number;
+  narrationEndSec?: number;
+}
+
+export interface ServerExportValidationResult {
+  ok: boolean;
+  code?: ExportValidationCode;
+  error?: string;
+  issues: ServerExportValidationIssue[];
+  recoveryActions: ExportRecoveryAction[];
+  pictureEndSec: number;
+  narrationEndSec: number;
+}
+
+function normalizeGainValue(raw: unknown, fallback = 1): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  if (num < 0) return 0;
+  const scaled = num > 2.5 ? num / 100 : num;
+  return Math.min(2, scaled);
+}
+
+/**
+ * Standardize on `v1MasterVolume` (C06). Read legacy `v1Volume` ONLY when
+ * `v1MasterVolume` is absent (undefined or null). Preserve explicit 0 and mute.
+ */
+export function resolveV1MasterVolume(payload: {
+  v1MasterVolume?: unknown;
+  v1Volume?: unknown;
+  muteV1Audio?: unknown;
+}): number {
+  if (payload.muteV1Audio === true) return 0;
+  if (payload.v1MasterVolume !== undefined && payload.v1MasterVolume !== null) {
+    return normalizeGainValue(payload.v1MasterVolume, 1);
+  }
+  if (payload.v1Volume !== undefined && payload.v1Volume !== null) {
+    return normalizeGainValue(payload.v1Volume, 1);
+  }
+  return 1;
+}
+
+function isServerFreezeFrameSegment(seg: {
+  segmentId?: string | null;
+  title?: string | null;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  isFreezeFrame?: boolean;
+}): boolean {
+  if (seg.isFreezeFrame === true) return true;
+  if (typeof seg.segmentId === 'string' && seg.segmentId.startsWith('vfreeze-')) return true;
+  const hasAnySource = Boolean(
+    cleanOptionalString(seg.r2Key) ||
+      cleanOptionalString(seg.assetId) ||
+      cleanOptionalString(seg.sourceUrl)
+  );
+  if (!hasAnySource && typeof seg.title === 'string' && seg.title.includes('· Freeze')) {
+    return true;
+  }
+  return false;
+}
+
+function computeSegmentEndSec(seg: {
+  timelineStartSec: number;
+  trimIn: number;
+  trimOut: number;
+  playbackRate?: number;
+}): number {
+  const rate =
+    typeof seg.playbackRate === 'number' && Number.isFinite(seg.playbackRate) && seg.playbackRate > 0
+      ? Math.max(0.25, Math.min(4, seg.playbackRate))
+      : 1;
+  return seg.timelineStartSec + Math.max(0, (seg.trimOut - seg.trimIn) / rate);
+}
+
+/**
+ * Pure server-side pre-dispatch validator for C03/C05 and missing/incomplete media.
+ * Must run BEFORE modifying `lastExport` or creating/charging any billable job.
+ */
+export function validateExportSegmentsForDispatch(input: {
+  v1Segments: Array<{
+    segmentId: string;
+    title?: string;
+    sourceUrl?: string | null;
+    r2Key?: string | null;
+    assetId?: string | null;
+    trimIn: number;
+    trimOut: number;
+    timelineStartSec: number;
+    playbackRate?: number;
+    isFreezeFrame?: boolean;
+  }>;
+  v2Segments: Array<{
+    segmentId: string;
+    title?: string;
+    sourceUrl?: string | null;
+    r2Key?: string | null;
+    assetId?: string | null;
+    trimIn: number;
+    trimOut: number;
+    timelineStartSec: number;
+    playbackRate?: number;
+    isFreezeFrame?: boolean;
+  }>;
+  a1Segments: Array<{
+    segmentId: string;
+    title?: string;
+    sourceUrl?: string | null;
+    r2Key?: string | null;
+    assetId?: string | null;
+    trimIn: number;
+    trimOut: number;
+    timelineStartSec: number;
+    playbackRate?: number;
+    muted?: boolean;
+  }>;
+  a2Segments: Array<{
+    segmentId: string;
+    title?: string;
+    sourceUrl?: string | null;
+    r2Key?: string | null;
+    assetId?: string | null;
+    trimIn: number;
+    trimOut: number;
+    timelineStartSec: number;
+    playbackRate?: number;
+    muted?: boolean;
+  }>;
+  narrationToleranceSec?: number;
+}): ServerExportValidationResult {
+  const tolerance = input.narrationToleranceSec ?? 0.1;
+  const issues: ServerExportValidationIssue[] = [];
+
+  const requiredTracks: Array<{
+    track: 'v1' | 'v2' | 'a1' | 'a2';
+    segments: Array<{
+      segmentId: string;
+      title?: string;
+      sourceUrl?: string | null;
+      r2Key?: string | null;
+      assetId?: string | null;
+      trimIn: number;
+      trimOut: number;
+      timelineStartSec: number;
+      playbackRate?: number;
+      isFreezeFrame?: boolean;
+    }>;
+  }> = [
+    { track: 'v1', segments: input.v1Segments },
+    { track: 'v2', segments: input.v2Segments },
+    { track: 'a1', segments: input.a1Segments.filter((s) => !s.muted) },
+    { track: 'a2', segments: input.a2Segments.filter((s) => !s.muted) },
+  ];
+
+  for (const { track, segments } of requiredTracks) {
+    for (const seg of segments) {
+      const title = cleanOptionalString(seg.title) ?? seg.segmentId;
+      const r2Key = cleanOptionalString(seg.r2Key);
+      const sourceUrl = cleanOptionalString(seg.sourceUrl);
+      const hasResolvedMedia = Boolean(r2Key || sourceUrl);
+
+      if (sourceUrl?.startsWith('blob:') && !r2Key) {
+        issues.push({
+          code: 'INCOMPLETE_UPLOAD',
+          track,
+          segmentId: seg.segmentId,
+          title,
+          message: `"${title}" did not finish uploading to cloud storage. Retry upload, relink the file, or remove it before exporting.`,
+          recoveryActions: ['retry', 'relink', 'remove'],
+        });
+        continue;
+      }
+
+      if (isServerFreezeFrameSegment(seg)) {
+        issues.push({
+          code: 'UNSUPPORTED_FREEZE_FRAME',
+          track,
+          segmentId: seg.segmentId,
+          title,
+          message: `"${title}" is a thumbnail-only freeze frame hold, which cannot be exported accurately yet. Remove or relink it as a real video clip before exporting.`,
+          recoveryActions: ['remove', 'relink'],
+        });
+        continue;
+      }
+
+      if (!hasResolvedMedia) {
+        issues.push({
+          code: 'MISSING_SOURCE',
+          track,
+          segmentId: seg.segmentId,
+          title,
+          message: `"${title}" is missing a resolved cloud media source. Retry upload, relink the clip, or remove it before exporting.`,
+          recoveryActions: ['retry', 'relink', 'remove'],
+        });
+        continue;
+      }
+
+      if (!Number.isFinite(seg.trimIn) || !Number.isFinite(seg.trimOut) || seg.trimOut <= seg.trimIn) {
+        issues.push({
+          code: 'INVALID_TRIM_RANGE',
+          track,
+          segmentId: seg.segmentId,
+          title,
+          message: `"${title}" has an invalid trim range (${seg.trimIn}s to ${seg.trimOut}s). Adjust trim bounds or remove the clip.`,
+          recoveryActions: ['relink', 'remove'],
+        });
+      }
+    }
+  }
+
+  const pictureSegs = input.v1Segments.length > 0 ? input.v1Segments : input.v2Segments;
+  const pictureEndSec = Number(
+    pictureSegs.reduce((max, s) => Math.max(max, computeSegmentEndSec(s)), 0).toFixed(3)
+  );
+  const unmutedAudioEntries = [
+    ...input.a1Segments.filter((s) => !s.muted).map((seg) => ({ track: 'a1' as const, seg })),
+    ...input.a2Segments.filter((s) => !s.muted).map((seg) => ({ track: 'a2' as const, seg })),
+  ];
+  const narrationEndSec = Number(
+    unmutedAudioEntries.reduce((max, entry) => Math.max(max, computeSegmentEndSec(entry.seg)), 0).toFixed(3)
+  );
+
+  if (
+    pictureSegs.length > 0 &&
+    unmutedAudioEntries.length > 0 &&
+    narrationEndSec > pictureEndSec + tolerance
+  ) {
+    const offending = unmutedAudioEntries.filter(
+      (entry) => computeSegmentEndSec(entry.seg) > pictureEndSec + tolerance
+    );
+    const primary = offending[0];
+    const primaryTitle = cleanOptionalString(primary.seg.title) ?? primary.seg.segmentId;
+    issues.push({
+      code: 'NARRATION_EXCEEDS_PICTURE',
+      track: primary.track,
+      segmentId: primary.seg.segmentId,
+      title: primaryTitle,
+      message: `Narration "${primaryTitle}" ends at ${narrationEndSec.toFixed(2)}s, but the picture ends at ${pictureEndSec.toFixed(2)}s. Extend the picture, trim the audio to ${pictureEndSec.toFixed(2)}s, or remove the clip before exporting.`,
+      recoveryActions: ['trim_to_picture', 'extend_picture', 'remove'],
+      pictureEndSec,
+      narrationEndSec,
+    });
+  }
+
+  if (issues.length === 0) {
+    return {
+      ok: true,
+      issues: [],
+      recoveryActions: [],
+      pictureEndSec,
+      narrationEndSec,
+    };
+  }
+
+  const recoveryActions = Array.from(
+    new Set(issues.flatMap((issue) => issue.recoveryActions))
+  );
+  return {
+    ok: false,
+    code: issues[0].code,
+    error: issues[0].message,
+    issues,
+    recoveryActions,
+    pictureEndSec,
+    narrationEndSec,
+  };
+}
 
 export async function projectRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: [requireAuth] }, async (request, reply) => {
@@ -611,6 +905,56 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const keyMap = await resolveOwnedAssetR2Keys(supabase, user.id, allSegmentAssetIds);
 
+    // Pre-dispatch safety validation (C03/C05): run BEFORE resolving/filtering away invalid clips,
+    // writing `lastExport`, or creating/charging any billable job.
+    const resolveRawForValidation = <
+      T extends {
+        segmentId: string;
+        title?: string;
+        sourceUrl?: string | null;
+        r2Key?: string | null;
+        assetId?: string | null;
+        trimIn: number;
+        trimOut: number;
+        timelineStartSec: number;
+        playbackRate?: number;
+        muted?: boolean;
+        isFreezeFrame?: boolean;
+      },
+    >(
+      seg: T
+    ) => {
+      const assetId = cleanOptionalString(seg.assetId);
+      const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
+      const rawUrl = cleanOptionalString(seg.sourceUrl);
+      // Preserve blob: URLs for incomplete-upload detection; validate remote URLs via ownership check.
+      const sourceUrl = rawUrl?.startsWith('blob:')
+        ? rawUrl
+        : (() => {
+            const urlCheck = validateOwnedMediaUrl(seg.sourceUrl, user.id);
+            return urlCheck.ok ? urlCheck.url : undefined;
+          })();
+      return { ...seg, r2Key, sourceUrl };
+    };
+
+    const validation = validateExportSegmentsForDispatch({
+      v1Segments: data.v1Segments.map(resolveRawForValidation),
+      v2Segments: data.v2Segments.map(resolveRawForValidation),
+      a1Segments: data.a1Segments.map(resolveRawForValidation),
+      a2Segments: data.a2Segments.map(resolveRawForValidation),
+    });
+
+    if (!validation.ok) {
+      return reply.status(422).send({
+        error: validation.error,
+        code: validation.code,
+        issues: validation.issues,
+        recoveryActions: validation.recoveryActions,
+        pictureEndSec: validation.pictureEndSec,
+        narrationEndSec: validation.narrationEndSec,
+      });
+    }
+
     const resolveVideoSeg = (seg: z.infer<typeof videoSegmentSchema>) => {
       const assetId = cleanOptionalString(seg.assetId);
       const r2Key = cleanOptionalString(seg.r2Key) ?? (assetId ? keyMap.get(assetId) : undefined);
@@ -679,6 +1023,14 @@ export async function projectRoutes(app: FastifyInstance) {
 
     const validProjectId = UUID_REGEX.test(id) ? id : null;
 
+    const hasV1VolumeInput =
+      data.v1MasterVolume !== undefined ||
+      data.v1Volume !== undefined ||
+      data.muteV1Audio !== undefined;
+    const resolvedV1MasterVolume = resolveV1MasterVolume(data);
+    const resolvedMuteV1Audio =
+      data.muteV1Audio === true || (hasV1VolumeInput && resolvedV1MasterVolume === 0);
+
     const exportSnapshot = {
       aspectRatio: data.aspectRatio,
       resolution: data.resolution,
@@ -693,8 +1045,12 @@ export async function projectRoutes(app: FastifyInstance) {
       a2Segments,
       burnCaptions: data.burnCaptions,
       captions: data.captions,
-      ...(data.muteV1Audio !== undefined ? { muteV1Audio: data.muteV1Audio } : {}),
-      ...(data.v1MasterVolume !== undefined ? { v1MasterVolume: data.v1MasterVolume } : {}),
+      ...(hasV1VolumeInput
+        ? {
+            muteV1Audio: resolvedMuteV1Audio,
+            v1MasterVolume: resolvedV1MasterVolume,
+          }
+        : {}),
     };
 
     // Preserve editable `createDraftV1` in `projects.timeline`; record export snapshot under `lastExport` only

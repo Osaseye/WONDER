@@ -49,6 +49,7 @@ export interface VideoSegmentSpec {
   fadeOutSec?: number;
   colorLook?: ColorLookPreset;
   linkedAudioSegId?: string | null;
+  isFreezeFrame?: boolean;
   thumbnails: string[];
 }
 
@@ -86,4 +87,487 @@ export interface ExportTimelineEdl {
   canvasFitMode?: CanvasFitMode;
   captionStyle?: CaptionStylePreset;
   captionPosY?: number;
+  v1MasterVolume?: number;
+  muteV1Audio?: boolean;
+}
+
+export type MergeRejectCode =
+  | 'NOT_ENOUGH_CLIPS'
+  | 'SEGMENT_NOT_FOUND'
+  | 'FREEZE_FRAME_UNSUPPORTED'
+  | 'DIFFERENT_SOURCE'
+  | 'NON_CONTIGUOUS_SOURCE_RANGE'
+  | 'TIMELINE_GAP'
+  | 'DIFFERENT_SPEED'
+  | 'INCOMPATIBLE_TRANSITION'
+  | 'INCOMPATIBLE_EFFECTS'
+  | 'INCOMPATIBLE_AUDIO'
+  | 'INCOMPATIBLE_LINK'
+  | 'SOURCE_DURATION_MISMATCH';
+
+export interface MergeableSegment {
+  segmentId: string;
+  title?: string;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  sourceDurationSec: number;
+  trimIn: number;
+  trimOut: number;
+  timelineStartSec: number;
+  playbackRate?: number;
+  layoutMode?: V2LayoutMode;
+  transitionIn?: SeamTransitionType;
+  transitionDurationSec?: number;
+  panY?: number;
+  zoom?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  colorLook?: ColorLookPreset;
+  linkedAudioSegId?: string | null;
+  isFreezeFrame?: boolean;
+  volume?: number;
+  muted?: boolean;
+  duckUnderA1?: boolean;
+  waveformPeaks?: number[];
+}
+
+export type MergeSegmentResult<T> =
+  | { ok: true; segments: T[] }
+  | { ok: false; code: MergeRejectCode; reason: string };
+
+const CONTIGUITY_EPSILON_SEC = 0.05;
+const FLOAT_EPSILON = 0.001;
+
+function safeRate(rate?: number): number {
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) return 1;
+  return Math.max(0.25, Math.min(4, rate));
+}
+
+function normalizeIdentityToken(value?: string | null): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function isFreezeFrameSegment(seg: {
+  segmentId?: string | null;
+  title?: string | null;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  isFreezeFrame?: boolean;
+}): boolean {
+  if (seg.isFreezeFrame === true) return true;
+  const id = typeof seg.segmentId === 'string' ? seg.segmentId : '';
+  if (id.startsWith('vfreeze-')) return true;
+  const hasSource = Boolean(
+    normalizeIdentityToken(seg.r2Key) ||
+      normalizeIdentityToken(seg.assetId) ||
+      normalizeIdentityToken(seg.sourceUrl)
+  );
+  if (!hasSource && typeof seg.title === 'string' && seg.title.includes('· Freeze')) {
+    return true;
+  }
+  return false;
+}
+
+function hasCompatibleImmutableAsset(a: MergeableSegment, b: MergeableSegment): boolean {
+  const assetA = normalizeIdentityToken(a.assetId);
+  const assetB = normalizeIdentityToken(b.assetId);
+  const keyA = normalizeIdentityToken(a.r2Key);
+  const keyB = normalizeIdentityToken(b.r2Key);
+  const urlA = normalizeIdentityToken(a.sourceUrl);
+  const urlB = normalizeIdentityToken(b.sourceUrl);
+
+  const hasAnyA = Boolean(assetA || keyA || urlA);
+  const hasAnyB = Boolean(assetB || keyB || urlB);
+  if (!hasAnyA || !hasAnyB) return false;
+
+  // If both provide an identifier kind, they must agree strictly.
+  if (assetA || assetB) {
+    if (!assetA || !assetB || assetA !== assetB) return false;
+  }
+  if (keyA || keyB) {
+    if (!keyA || !keyB || keyA !== keyB) return false;
+  }
+  if (assetA || keyA) {
+    if (urlA && urlB && urlA !== urlB) return false;
+    return true;
+  }
+  return Boolean(urlA && urlB && urlA === urlB);
+}
+
+/**
+ * Pure C02 merge guard: only joins touching ranges of the same immutable asset
+ * with equal speed/rate and compatible effects, gains, links, and transition state.
+ * Preserves real sourceDurationSec without inflating it.
+ */
+export function mergeAdjacentSegments<T extends MergeableSegment>(
+  list: T[],
+  segmentId: string,
+  options?: { layoutFn?: (items: T[]) => T[] }
+): MergeSegmentResult<T> {
+  if (list.length <= 1) {
+    return {
+      ok: false,
+      code: 'NOT_ENOUGH_CLIPS',
+      reason: 'Need at least two adjacent clips on this track to merge.',
+    };
+  }
+
+  const idx = list.findIndex((s) => s.segmentId === segmentId);
+  if (idx < 0) {
+    return {
+      ok: false,
+      code: 'SEGMENT_NOT_FOUND',
+      reason: 'Selected clip could not be found on this track.',
+    };
+  }
+
+  const firstIdx = idx < list.length - 1 ? idx : idx - 1;
+  const a = list[firstIdx];
+  const b = list[firstIdx + 1];
+  const labelA = a.title ? `"${a.title}"` : a.segmentId;
+  const labelB = b.title ? `"${b.title}"` : b.segmentId;
+
+  if (isFreezeFrameSegment(a) || isFreezeFrameSegment(b)) {
+    return {
+      ok: false,
+      code: 'FREEZE_FRAME_UNSUPPORTED',
+      reason: `Cannot merge freeze frame hold with ${labelA} / ${labelB}. Remove or keep freeze holds separate.`,
+    };
+  }
+
+  if (!hasCompatibleImmutableAsset(a, b)) {
+    return {
+      ok: false,
+      code: 'DIFFERENT_SOURCE',
+      reason: `Cannot merge ${labelA} and ${labelB} because they do not come from the same immutable source asset.`,
+    };
+  }
+
+  const rateA = safeRate(a.playbackRate);
+  const rateB = safeRate(b.playbackRate);
+  if (Math.abs(rateA - rateB) > FLOAT_EPSILON) {
+    return {
+      ok: false,
+      code: 'DIFFERENT_SPEED',
+      reason: `Cannot merge ${labelA} (${rateA}x) and ${labelB} (${rateB}x) because their playback speeds differ.`,
+    };
+  }
+
+  if (Math.abs(b.trimIn - a.trimOut) > CONTIGUITY_EPSILON_SEC) {
+    return {
+      ok: false,
+      code: 'NON_CONTIGUOUS_SOURCE_RANGE',
+      reason: `Cannot merge ${labelA} (ends at ${a.trimOut.toFixed(2)}s) and ${labelB} (starts at ${b.trimIn.toFixed(2)}s) because their source ranges are not contiguous.`,
+    };
+  }
+
+  const aTimelineEnd = a.timelineStartSec + Math.max(0, a.trimOut - a.trimIn) / rateA;
+  if (Math.abs(b.timelineStartSec - aTimelineEnd) > CONTIGUITY_EPSILON_SEC) {
+    return {
+      ok: false,
+      code: 'TIMELINE_GAP',
+      reason: `Cannot merge ${labelA} and ${labelB} because there is a gap or overlap between them on the timeline.`,
+    };
+  }
+
+  const transitionB = b.transitionIn ?? 'none';
+  if (transitionB !== 'none') {
+    return {
+      ok: false,
+      code: 'INCOMPATIBLE_TRANSITION',
+      reason: `Cannot merge ${labelA} and ${labelB} because ${labelB} has a "${transitionB}" transition between them.`,
+    };
+  }
+
+  if (
+    Math.abs((a.volume ?? 1) - (b.volume ?? 1)) > FLOAT_EPSILON ||
+    Boolean(a.muted) !== Boolean(b.muted) ||
+    Boolean(a.duckUnderA1) !== Boolean(b.duckUnderA1)
+  ) {
+    return {
+      ok: false,
+      code: 'INCOMPATIBLE_AUDIO',
+      reason: `Cannot merge ${labelA} and ${labelB} because their volume, mute, or ducking settings differ.`,
+    };
+  }
+
+  if (
+    (a.layoutMode ?? 'cutaway') !== (b.layoutMode ?? 'cutaway') ||
+    Math.abs((a.panY ?? 50) - (b.panY ?? 50)) > FLOAT_EPSILON ||
+    Math.abs((a.zoom ?? 1) - (b.zoom ?? 1)) > FLOAT_EPSILON ||
+    (a.colorLook ?? 'none') !== (b.colorLook ?? 'none') ||
+    (a.fadeOutSec ?? 0) > 0.01 ||
+    (b.fadeInSec ?? 0) > 0.01
+  ) {
+    return {
+      ok: false,
+      code: 'INCOMPATIBLE_EFFECTS',
+      reason: `Cannot merge ${labelA} and ${labelB} because their framing, color look, layout, or interior fades differ.`,
+    };
+  }
+
+  if ((a.linkedAudioSegId ?? null) !== (b.linkedAudioSegId ?? null)) {
+    return {
+      ok: false,
+      code: 'INCOMPATIBLE_LINK',
+      reason: `Cannot merge ${labelA} and ${labelB} because their linked audio assignments differ.`,
+    };
+  }
+
+  const realSourceDurationSec = Math.min(a.sourceDurationSec, b.sourceDurationSec);
+  if (b.trimOut > realSourceDurationSec + CONTIGUITY_EPSILON_SEC) {
+    return {
+      ok: false,
+      code: 'SOURCE_DURATION_MISMATCH',
+      reason: `Cannot merge ${labelA} and ${labelB} because the combined range exceeds the real source duration (${realSourceDurationSec.toFixed(2)}s).`,
+    };
+  }
+
+  const unified: T = {
+    ...a,
+    sourceDurationSec: a.sourceDurationSec,
+    trimIn: a.trimIn,
+    trimOut: Number(Math.min(a.sourceDurationSec, b.trimOut).toFixed(4)),
+    ...(b.fadeOutSec !== undefined ? { fadeOutSec: b.fadeOutSec } : {}),
+    ...(Array.isArray(a.waveformPeaks) && Array.isArray(b.waveformPeaks)
+      ? { waveformPeaks: [...a.waveformPeaks, ...b.waveformPeaks] }
+      : {}),
+  };
+
+  const next = [...list];
+  next.splice(firstIdx, 2, unified);
+  return {
+    ok: true,
+    segments: options?.layoutFn ? options.layoutFn(next) : next,
+  };
+}
+
+export type ExportValidationCode =
+  | 'INCOMPLETE_UPLOAD'
+  | 'UNSUPPORTED_FREEZE_FRAME'
+  | 'MISSING_SOURCE'
+  | 'INVALID_TRIM_RANGE'
+  | 'NARRATION_EXCEEDS_PICTURE';
+
+export type ExportRecoveryAction =
+  | 'retry'
+  | 'relink'
+  | 'remove'
+  | 'trim_to_picture'
+  | 'extend_picture';
+
+export interface ExportValidationIssue {
+  code: ExportValidationCode;
+  track: 'v1' | 'v2' | 'a1' | 'a2';
+  segmentId: string;
+  title: string;
+  message: string;
+  recoveryActions: ExportRecoveryAction[];
+  pictureEndSec?: number;
+  narrationEndSec?: number;
+}
+
+export interface ExportValidationResult {
+  ok: boolean;
+  hasCloudMedia: boolean;
+  pictureEndSec: number;
+  narrationEndSec: number;
+  issues: ExportValidationIssue[];
+}
+
+export interface ValidatableSegment {
+  segmentId: string;
+  title?: string;
+  sourceUrl?: string | null;
+  r2Key?: string | null;
+  assetId?: string | null;
+  sourceDurationSec?: number;
+  trimIn: number;
+  trimOut: number;
+  timelineStartSec: number;
+  playbackRate?: number;
+  muted?: boolean;
+  isFreezeFrame?: boolean;
+}
+
+const DEFAULT_NARRATION_TOLERANCE_SEC = 0.1;
+
+function defaultHasCloudMedia(seg: {
+  r2Key?: string | null;
+  assetId?: string | null;
+  sourceUrl?: string | null;
+}): boolean {
+  const url = normalizeIdentityToken(seg.sourceUrl);
+  const isRemote = Boolean(url && /^https?:\/\//i.test(url));
+  return Boolean(
+    normalizeIdentityToken(seg.r2Key) || normalizeIdentityToken(seg.assetId) || isRemote
+  );
+}
+
+function segmentEndSec(seg: ValidatableSegment): number {
+  const rate = safeRate(seg.playbackRate);
+  return seg.timelineStartSec + Math.max(0, (seg.trimOut - seg.trimIn) / rate);
+}
+
+/**
+ * Pure pre-dispatch export validator (C03, C05).
+ * Runs BEFORE filtering cloud segments or charging tokens.
+ */
+export function validateExportTimeline(
+  input: {
+    v1Segments: ValidatableSegment[];
+    v2Segments: ValidatableSegment[];
+    a1Segments: ValidatableSegment[];
+    a2Segments: ValidatableSegment[];
+  },
+  options?: {
+    hasCloudMediaFn?: (seg: ValidatableSegment) => boolean;
+    requireCloudMedia?: boolean;
+    narrationToleranceSec?: number;
+  }
+): ExportValidationResult {
+  const hasCloud = options?.hasCloudMediaFn ?? defaultHasCloudMedia;
+  const requireCloud = options?.requireCloudMedia ?? false;
+  const tolerance = options?.narrationToleranceSec ?? DEFAULT_NARRATION_TOLERANCE_SEC;
+
+  const requiredTracks: Array<{ track: 'v1' | 'v2' | 'a1' | 'a2'; segments: ValidatableSegment[] }> = [
+    { track: 'v1', segments: input.v1Segments },
+    { track: 'v2', segments: input.v2Segments },
+    { track: 'a1', segments: input.a1Segments.filter((s) => !s.muted) },
+    { track: 'a2', segments: input.a2Segments.filter((s) => !s.muted) },
+  ];
+
+  const allRequired = requiredTracks.flatMap(({ track, segments }) =>
+    segments.map((seg) => ({ track, seg }))
+  );
+  const anyCloud = allRequired.some(({ seg }) => hasCloud(seg));
+  const shouldEnforceMissingSources = requireCloud || anyCloud;
+
+  const issues: ExportValidationIssue[] = [];
+
+  for (const { track, seg } of allRequired) {
+    const title = (seg.title ?? '').trim() || seg.segmentId;
+    const isCloud = hasCloud(seg);
+
+    if (seg.sourceUrl?.startsWith('blob:') && !isCloud) {
+      issues.push({
+        code: 'INCOMPLETE_UPLOAD',
+        track,
+        segmentId: seg.segmentId,
+        title,
+        message: `"${title}" did not finish uploading to cloud storage. Retry upload, relink the file, or remove it before exporting.`,
+        recoveryActions: ['retry', 'relink', 'remove'],
+      });
+      continue;
+    }
+
+    if (isFreezeFrameSegment(seg)) {
+      issues.push({
+        code: 'UNSUPPORTED_FREEZE_FRAME',
+        track,
+        segmentId: seg.segmentId,
+        title,
+        message: `"${title}" is a thumbnail-only freeze frame hold, which cannot be exported accurately yet. Remove or relink it as a real video clip before exporting.`,
+        recoveryActions: ['remove', 'relink'],
+      });
+      continue;
+    }
+
+    if (shouldEnforceMissingSources && !isCloud) {
+      issues.push({
+        code: 'MISSING_SOURCE',
+        track,
+        segmentId: seg.segmentId,
+        title,
+        message: `"${title}" is missing a cloud media source. Retry upload, relink the clip, or remove it before exporting.`,
+        recoveryActions: ['retry', 'relink', 'remove'],
+      });
+      continue;
+    }
+
+    if (!Number.isFinite(seg.trimIn) || !Number.isFinite(seg.trimOut) || seg.trimOut <= seg.trimIn) {
+      issues.push({
+        code: 'INVALID_TRIM_RANGE',
+        track,
+        segmentId: seg.segmentId,
+        title,
+        message: `"${title}" has an invalid trim range (${seg.trimIn}s to ${seg.trimOut}s). Adjust trim bounds or remove the clip.`,
+        recoveryActions: ['relink', 'remove'],
+      });
+    }
+  }
+
+  const pictureSegs = input.v1Segments.length > 0 ? input.v1Segments : input.v2Segments;
+  const pictureEndSec = Number(
+    pictureSegs.reduce((max, s) => Math.max(max, segmentEndSec(s)), 0).toFixed(3)
+  );
+  const unmutedAudioEntries = [
+    ...input.a1Segments.filter((s) => !s.muted).map((seg) => ({ track: 'a1' as const, seg })),
+    ...input.a2Segments.filter((s) => !s.muted).map((seg) => ({ track: 'a2' as const, seg })),
+  ];
+  const narrationEndSec = Number(
+    unmutedAudioEntries.reduce((max, entry) => Math.max(max, segmentEndSec(entry.seg)), 0).toFixed(3)
+  );
+
+  if (
+    shouldEnforceMissingSources &&
+    pictureSegs.length > 0 &&
+    unmutedAudioEntries.length > 0 &&
+    narrationEndSec > pictureEndSec + tolerance
+  ) {
+    const offending = unmutedAudioEntries.filter(
+      (entry) => segmentEndSec(entry.seg) > pictureEndSec + tolerance
+    );
+    const primary = offending[0];
+    const primaryTitle = (primary.seg.title ?? '').trim() || primary.seg.segmentId;
+    issues.push({
+      code: 'NARRATION_EXCEEDS_PICTURE',
+      track: primary.track,
+      segmentId: primary.seg.segmentId,
+      title: primaryTitle,
+      message: `Narration "${primaryTitle}" ends at ${narrationEndSec.toFixed(2)}s, but the picture ends at ${pictureEndSec.toFixed(2)}s. Extend the picture, trim the audio to ${pictureEndSec.toFixed(2)}s, or remove the clip before exporting.`,
+      recoveryActions: ['trim_to_picture', 'extend_picture', 'remove'],
+      pictureEndSec,
+      narrationEndSec,
+    });
+  }
+
+  return {
+    ok: issues.length === 0,
+    hasCloudMedia: anyCloud,
+    pictureEndSec,
+    narrationEndSec,
+    issues,
+  };
+}
+
+function normalizeGainValue(raw: unknown, fallback = 1): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  if (num < 0) return 0;
+  const scaled = num > 2.5 ? num / 100 : num;
+  return Math.min(2, scaled);
+}
+
+/**
+ * Standardize on `v1MasterVolume` (C06). Read legacy `v1Volume` ONLY when
+ * `v1MasterVolume` is absent (undefined or null). Preserve 0 and mute.
+ */
+export function resolveV1MasterVolume(payload: {
+  v1MasterVolume?: unknown;
+  v1Volume?: unknown;
+  muteV1Audio?: unknown;
+}): number {
+  if (payload.muteV1Audio === true) return 0;
+  if (payload.v1MasterVolume !== undefined && payload.v1MasterVolume !== null) {
+    return normalizeGainValue(payload.v1MasterVolume, 1);
+  }
+  if (payload.v1Volume !== undefined && payload.v1Volume !== null) {
+    return normalizeGainValue(payload.v1Volume, 1);
+  }
+  return 1;
 }

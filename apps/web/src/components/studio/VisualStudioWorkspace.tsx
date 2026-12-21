@@ -34,6 +34,8 @@ import visualDrivingFace from '@/assets/studio/visual-driving-face.jpg';
 import visualSourceBody from '@/assets/studio/visual-source-body.jpg';
 import visualDrivingBody from '@/assets/studio/visual-driving-body.jpg';
 
+const VERIFIED_VISUAL_RESOLUTIONS: ReadonlyArray<'1080p' | '4K'> = [];
+
 interface AngleSlotSpec {
   id: string;
   label: string;
@@ -145,6 +147,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const [localStepMsg, setLocalStepMsg] = useState<string>('');
   const [outputFile, setOutputFile] = useState<string | null>(null);
   const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
+  const [outputIsSamplePreview, setOutputIsSamplePreview] = useState(false);
   const [outputPreviewOpen, setOutputPreviewOpen] = useState(false);
   const [downloadingOutput, setDownloadingOutput] = useState(false);
 
@@ -183,6 +186,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       const finalUrl = finished.outputUrl ?? videoUrl;
       setOutputFile(fileName);
       setOutputVideoUrl(finalUrl);
+      setOutputIsSamplePreview(false);
       setOutputPreviewOpen(true);
       setRendering(false);
       setActiveJobId(null);
@@ -255,6 +259,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           const finalUrl = outUrl ?? videoUrl;
           setOutputFile(fileName);
           setOutputVideoUrl(finalUrl);
+          setOutputIsSamplePreview(false);
           setOutputPreviewOpen(true);
           setRendering(false);
           setActiveJobId(null);
@@ -399,9 +404,17 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
     drivingUploadPromiseRef.current = p;
   };
 
-  const canGenerate = hasCustomSource && Boolean(videoUrl) && !rendering;
+  const resolutionVerified = VERIFIED_VISUAL_RESOLUTIONS.includes(resolution);
+  const canGenerate = hasCustomSource && Boolean(videoUrl) && !rendering && resolutionVerified;
 
   const handleGenerateVideo = async () => {
+    if (!resolutionVerified) {
+      toast.error('Resolution tier unavailable', {
+        description:
+          'Paid Visual generation is paused until a verified output tier matches Wan 2.2-Animate-14B (max 720p native). No tokens were charged.',
+      });
+      return;
+    }
     if (!hasCustomSource || !videoUrl) {
       toast('Upload both assets first', {
         description: 'Add a source photo and a driving video before generating.',
@@ -474,18 +487,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       return;
     }
 
-    if (
-      onSpendTokens &&
-      !onSpendTokens(
-        visualCost,
-        `${scope === 'body' ? 'Full-Body' : 'Face'} Transfer (${resolution})`
-      )
-    ) {
-      return;
-    }
-
     setRendering(true);
     setOutputFile(null);
+    setOutputIsSamplePreview(false);
     setOutputPreviewOpen(false);
     setLocalProgress(10);
     setLocalStepMsg('Preparing source photo & driving video...');
@@ -502,41 +506,61 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
       resolvedDrivingId = await drivingUploadPromiseRef.current;
     }
 
+    if (!resolvedSourceId || !resolvedDrivingId) {
+      setRendering(false);
+      toast.error('Upload incomplete', {
+        description:
+          'Please wait for both your source photo and driving video to finish uploading before generating. No tokens were charged.',
+      });
+      return;
+    }
+
+    if (
+      onSpendTokens &&
+      !onSpendTokens(
+        visualCost,
+        `${scope === 'body' ? 'Full-Body' : 'Face'} Transfer (${resolution})`
+      )
+    ) {
+      setRendering(false);
+      return;
+    }
+
     setLocalProgress(18);
     setLocalStepMsg('Preparing visual transfer...');
 
-    // If real R2 asset IDs exist, dispatch real Modal GPU job + subscribe via Supabase Realtime WebSockets
-    if (resolvedSourceId && resolvedDrivingId) {
-      try {
-        const extraIds = angleSlots
-          .map((s) => angleUploads[s.id]?.assetId)
-          .filter((id): id is string => Boolean(id));
-
-        const { job } = await wonderApi.requestVisualGenerate({
-          scope,
-          sourceAssetIds: [resolvedSourceId, ...extraIds],
-          drivingVideoAssetId: resolvedDrivingId,
-          resolution,
-        });
-        setActiveJobId(job.id);
-        return;
-      } catch (err) {
-        setRendering(false);
-        toast.error('Visual generation failed', {
-          description: err instanceof Error ? err.message : 'Unable to start video render.',
-        });
-        return;
-      }
-    }
-
-    // Smooth staged fallback when testing with default sample images
+    // Dispatch real Modal GPU job + subscribe via Supabase Realtime WebSockets
     try {
-      setLocalProgress(45);
-      setLocalStepMsg(
-        scope === 'body'
-          ? 'Extracting full-body pose & skeletal motion...'
-          : 'Mapping 3D facial landmarks & expressions...'
-      );
+      const extraIds = angleSlots
+        .map((s) => angleUploads[s.id]?.assetId)
+        .filter((id): id is string => Boolean(id));
+
+      const { job } = await wonderApi.requestVisualGenerate({
+        scope,
+        sourceAssetIds: [resolvedSourceId, ...extraIds],
+        drivingVideoAssetId: resolvedDrivingId,
+        resolution,
+      });
+      setActiveJobId(job.id);
+      return;
+    } catch (err) {
+      setRendering(false);
+      toast.error('Visual generation failed', {
+        description: err instanceof Error ? err.message : 'Unable to start video render.',
+      });
+      return;
+    }
+  };
+
+  const handleRunSamplePreview = async () => {
+    setControlsOpen(false);
+    setRendering(true);
+    setOutputFile(null);
+    setOutputIsSamplePreview(true);
+    setOutputPreviewOpen(false);
+    setLocalProgress(45);
+    setLocalStepMsg('Opening sample preview (not a GPU render)...');
+    try {
       const result = await submitVisualJob({
         scope,
         sourceImageName: activeSourceName,
@@ -551,23 +575,12 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         resolution,
       });
       setLocalProgress(100);
-      setOutputFile(result.outputFileName);
-      setOutputVideoUrl(videoUrl);
+      setOutputFile(`SamplePreview_${result.outputFileName}`);
+      setOutputVideoUrl(null);
+      setOutputIsSamplePreview(true);
       setOutputPreviewOpen(true);
-      onVisualRendered?.({
-        id: result.jobId,
-        title: result.outputFileName.replace(/\.mp4$/, ''),
-        scope,
-        durationSec: 14,
-        resolution: result.resolution,
-        createdAt: result.createdAt,
-        thumbnailUrl: activeSourcePreview,
-        videoUrl,
-      });
-      toast.success('Video rendered', {
-        description: `${
-          scope === 'body' ? 'Full-body' : 'Face'
-        } transfer completed in ${result.resolution}.`,
+      toast('Sample preview only', {
+        description: 'Built-in sample preview — no GPU render ran and no tokens were charged.',
       });
     } finally {
       setRendering(false);
@@ -629,14 +642,16 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   {outputFile}
                 </span>
                 <span className="font-mono text-[10px] uppercase tracking-[0.1em] px-2.5 py-0.5 rounded-full bg-canvas-recessed border border-line text-ink shrink-0">
-                  {scope === 'body' ? 'Full Body' : 'Face Only'} · {resolution}
+                  {outputIsSamplePreview
+                    ? 'Sample Preview · Not a render'
+                    : `${scope === 'body' ? 'Full Body' : 'Face Only'} · ${resolution}`}
                 </span>
               </div>
             </div>
 
             {/* Clean Centered In-Page Video Stage */}
             <div className="my-auto w-full flex flex-col items-center justify-center py-2">
-              {outputVideoUrl ? (
+              {outputVideoUrl && !outputIsSamplePreview ? (
                 <video
                   controls
                   autoPlay
@@ -646,15 +661,18 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 />
               ) : (
                 <div className="w-full max-w-2xl aspect-video rounded-2xl border border-line bg-canvas-recessed/50 flex flex-col items-center justify-center px-6 text-center space-y-2.5">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] px-2.5 py-1 rounded-full bg-white border border-line text-ink-secondary">
+                    Sample Preview · Simulated Only
+                  </span>
                   <p className="text-sm sm:text-base font-semibold text-ink">
-                    Sample Preview Simulation Complete
+                    This is a sample preview, not a real GPU render
                   </p>
                   <p className="text-xs sm:text-sm text-ink-secondary max-w-md leading-relaxed">
-                    You ran with the built-in placeholder cards. Upload your own{' '}
+                    No video was generated and no tokens were charged. Upload your own{' '}
                     <span className="font-semibold text-ink">
                       Source {scope === 'body' ? 'Body' : 'Face'} Photo
                     </span>{' '}
-                    and <span className="font-semibold text-ink">Driving Video</span> to generate and watch your rendered video right here.
+                    and <span className="font-semibold text-ink">Driving Video</span> once a verified output tier is enabled.
                   </p>
                 </div>
               )}
@@ -672,7 +690,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               </button>
 
               <div className="flex items-center gap-2">
-                {outputVideoUrl && (
+                {outputVideoUrl && !outputIsSamplePreview && (
                   <button
                     type="button"
                     disabled={downloadingOutput}
@@ -817,9 +835,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   hasCustomSource ? 'object-contain' : 'object-cover object-center'
                 }`}
               />
+              {!hasCustomSource && (
+                <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded-full bg-white/95 border border-line text-[10px] font-mono uppercase tracking-[0.12em] text-ink-secondary pointer-events-none">
+                  Sample Preview
+                </span>
+              )}
               <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute inset-x-0 bottom-3 flex justify-center pointer-events-none">
                 <span className="px-3 py-1 rounded-full bg-white/95 backdrop-blur-md border border-black/[0.08] text-xs font-medium text-ink shadow-sm">
-                  Change photo
+                  {hasCustomSource ? 'Change photo' : 'Upload photo'}
                 </span>
               </span>
             </button>
@@ -923,6 +946,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                     }
                     className="w-full h-full object-cover object-center opacity-95 group-hover:opacity-100 transition-opacity"
                   />
+                  <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded-full bg-white/95 border border-line text-[10px] font-mono uppercase tracking-[0.12em] text-ink-secondary pointer-events-none">
+                    Sample Preview
+                  </span>
                   <span className="absolute w-11 h-11 rounded-full bg-white/95 text-ink shadow-studio flex items-center justify-center">
                     <Play weight="fill" className="w-4 h-4 ml-0.5" />
                   </span>
@@ -1006,8 +1032,14 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         {outputFile && !rendering && (
           <div className="mt-5 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-ink min-w-0">
-              <Check weight="bold" className="w-4 h-4 shrink-0" />
-              <span className="truncate">Rendered: {outputFile}</span>
+              {outputIsSamplePreview ? (
+                <Info weight="bold" className="w-4 h-4 shrink-0 text-ink-secondary" />
+              ) : (
+                <Check weight="bold" className="w-4 h-4 shrink-0" />
+              )}
+              <span className="truncate">
+                {outputIsSamplePreview ? `Sample preview: ${outputFile}` : `Rendered: ${outputFile}`}
+              </span>
             </div>
             <div className="flex items-center gap-2 flex-wrap shrink-0">
               <button
@@ -1016,10 +1048,10 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ink hover:bg-accent-hover text-white text-xs font-semibold transition-colors"
               >
                 <Play weight="fill" className="w-3 h-3" />
-                <span>Watch Video</span>
+                <span>{outputIsSamplePreview ? 'View Preview' : 'Watch Video'}</span>
               </button>
 
-              {outputVideoUrl ? (
+              {outputVideoUrl && !outputIsSamplePreview && (
                 <button
                   type="button"
                   disabled={downloadingOutput}
@@ -1033,20 +1065,9 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   )}
                   <span>{downloadingOutput ? 'Downloading…' : 'Download'}</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    toast.success('Download started', { description: outputFile })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line-strong hover:border-ink text-xs font-semibold text-ink transition-colors"
-                >
-                  <DownloadSimple weight="bold" className="w-3.5 h-3.5" />
-                  <span>Download</span>
-                </button>
               )}
 
-              {onOpenInCreate && (
+              {onOpenInCreate && !outputIsSamplePreview && (
                 <button
                   type="button"
                   onClick={onOpenInCreate}
@@ -1062,6 +1083,25 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         </div>
       </div>
 
+      {/* Output Tier Status Notice */}
+      {!resolutionVerified && (
+        <div className="mb-3 px-3.5 py-2.5 rounded-2xl border border-line bg-canvas-recessed flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Info weight="bold" className="w-3.5 h-3.5 text-ink shrink-0" />
+            <span className="leading-snug">
+              Paid generation is paused: the active engine outputs up to <strong className="text-ink">720p native</strong> using your primary photo only. Verified 1080p &amp; 4K tiers are not enabled yet.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRunSamplePreview()}
+            className="text-xs font-semibold text-ink hover:underline whitespace-nowrap shrink-0"
+          >
+            Sample preview
+          </button>
+        </div>
+      )}
+
       {/* Minimal Bottom Action Bar */}
       <div className="pt-3.5 border-t border-line flex items-center justify-between gap-3 shrink-0">
         <button
@@ -1071,7 +1111,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
         >
           <SlidersHorizontal weight="bold" className="w-3.5 h-3.5" />
-          <span>Controls · {resolution}</span>
+          <span>Controls · 720p max</span>
         </button>
 
         <button
@@ -1079,9 +1119,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           data-wonder-target="visual-render-btn"
           disabled={!canGenerate}
           title={
-            !hasCustomSource || !videoUrl
-              ? 'Upload both a source photo and a driving video to generate'
-              : undefined
+            !resolutionVerified
+              ? 'Paid generation is paused until a verified output tier matches the worker (max 720p native)'
+              : !hasCustomSource || !videoUrl
+                ? 'Upload both a source photo and a driving video to generate'
+                : undefined
           }
           onClick={handleGenerateVideo}
           className="inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-ink hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink text-white text-xs sm:text-sm font-semibold transition-colors tactile-press whitespace-nowrap"
@@ -1092,9 +1134,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               ? scope === 'body'
                 ? 'Transferring body...'
                 : 'Transferring face...'
-              : !hasCustomSource || !videoUrl
-                ? 'Upload Photo & Video'
-                : `Generate Video · ${visualCost} tokens`}
+              : !resolutionVerified
+                ? 'Tier Verification Pending'
+                : !hasCustomSource || !videoUrl
+                  ? 'Upload Photo & Video'
+                  : `Generate Video · ${visualCost} tokens`}
           </span>
         </button>
       </div>
@@ -1296,7 +1340,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   Active Engine · Wan 2.2-Animate-14B
                 </div>
                 <p className="leading-relaxed">
-                  Runs automatic identity replacement, Relighting LoRA, and 16 fps motion alignment on H100 GPU. Clips longer than 16s are trimmed to the first 16s.
+                  Both Face and Full-Body modes currently run full-character replacement with Relighting LoRA at 16 fps on H100 GPU (up to 16s, max native 720×1280 / 1280×720). Only your primary source photo is used during generation today.
                 </p>
               </div>
 
@@ -1307,24 +1351,25 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled
                     onClick={() => setResolution('1080p')}
-                    className={`py-2 px-3 rounded-full text-xs font-mono font-medium border transition-colors ${
-                      resolution === '1080p'
-                        ? 'bg-ink text-white border-ink'
-                        : 'bg-white text-ink-secondary border-line-strong hover:text-ink'
-                    }`}
+                    title="1080p is unavailable for paid dispatch until verified (engine renders 720p native max)"
+                    className="py-2 px-3 rounded-full text-xs font-mono font-medium border border-line bg-canvas-recessed text-ink-muted cursor-not-allowed"
                   >
-                    1080p HD
+                    1080p · Unverified
                   </button>
                   <button
                     type="button"
                     disabled
-                    title="4K upscaling is coming soon"
+                    title="4K is unavailable for paid dispatch (engine renders 720p native max)"
                     className="py-2 px-3 rounded-full text-xs font-mono font-medium border border-line bg-canvas-recessed text-ink-muted cursor-not-allowed"
                   >
-                    4K · Soon
+                    4K · Unverified
                   </button>
                 </div>
+                <p className="mt-2 text-[11px] text-ink-muted leading-relaxed">
+                  Current worker outputs up to 720p native. Higher resolution tiers remain disabled until verified on real media so you are never charged for unverified output.
+                </p>
               </div>
             </div>
         </div>

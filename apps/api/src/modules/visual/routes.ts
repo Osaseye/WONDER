@@ -5,11 +5,14 @@ import { requireAuth } from '../auth/middleware.js';
 import { createAndDispatchJob } from '../jobs/service.js';
 import { enforceRateLimit } from '../../config/limits.js';
 
+const MAX_NATIVE_VISUAL_RESOLUTION = '720p';
+const VERIFIED_VISUAL_RESOLUTIONS: readonly string[] = [];
+
 const visualGenerateSchema = z.object({
   scope: z.enum(['face', 'body']).default('face'),
   sourceAssetIds: z.array(z.string().uuid()).min(1).max(4),
   drivingVideoAssetId: z.string().uuid(),
-  resolution: z.enum(['1080p', '4K']).default('1080p'),
+  resolution: z.enum(['720p', '1080p', '4K']).default('1080p'),
   projectId: z.string().uuid().optional(),
 });
 
@@ -20,6 +23,42 @@ export async function visualRoutes(app: FastifyInstance) {
       return reply.status(400).send({
         error: 'Invalid visual generation payload',
         issues: parsed.error.issues,
+      });
+    }
+
+    // X01 boundary guard: reject unverified resolution/output claims BEFORE rate-limit, asset checks, charging, or job creation.
+    // The active Wan 2.2-Animate-14B worker outputs at most 720p native (720x1280 portrait / 1280x720 landscape).
+    // Historical jobs and billing pricing tables (1080p / 4K) are preserved untouched.
+    if (parsed.data.resolution === '4K') {
+      return reply.status(422).send({
+        error:
+          '4K visual generation is currently unavailable. The active Wan 2.2-Animate-14B engine outputs at most 720p native (720×1280 portrait / 1280×720 landscape) and does not produce verified 4K video. No tokens were charged.',
+        code: 'UNVERIFIED_VISUAL_RESOLUTION',
+        requestedResolution: parsed.data.resolution,
+        maxNativeResolution: MAX_NATIVE_VISUAL_RESOLUTION,
+        verifiedResolutions: VERIFIED_VISUAL_RESOLUTIONS,
+      });
+    }
+
+    if (parsed.data.resolution === '1080p') {
+      return reply.status(422).send({
+        error:
+          '1080p visual generation is currently unavailable for paid dispatch. The active Wan 2.2-Animate-14B engine outputs at most 720p native (720×1280 portrait / 1280×720 landscape), so no verified 1080p output tier matches the worker yet. No tokens were charged.',
+        code: 'UNVERIFIED_VISUAL_RESOLUTION',
+        requestedResolution: parsed.data.resolution,
+        maxNativeResolution: MAX_NATIVE_VISUAL_RESOLUTION,
+        verifiedResolutions: VERIFIED_VISUAL_RESOLUTIONS,
+      });
+    }
+
+    if (!VERIFIED_VISUAL_RESOLUTIONS.includes(parsed.data.resolution)) {
+      return reply.status(422).send({
+        error:
+          'No verified 720p pricing tier is currently configured for paid Visual generation. Existing 1080p and 4K tiers are preserved for historical jobs. No tokens were charged.',
+        code: 'UNVERIFIED_VISUAL_TIER',
+        requestedResolution: parsed.data.resolution,
+        maxNativeResolution: MAX_NATIVE_VISUAL_RESOLUTION,
+        verifiedResolutions: VERIFIED_VISUAL_RESOLUTIONS,
       });
     }
 

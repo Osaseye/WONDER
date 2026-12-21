@@ -102,6 +102,75 @@ VOICE_PRESET_MAP: dict[str, str] = {
     "sade-uk": "bf_emma",
 }
 
+KNOWN_STOCK_PRESET_IDS: frozenset[str] = frozenset(EDGE_VOICE_PRESET_MAP.keys()) | frozenset(
+    VOICE_PRESET_MAP.keys()
+)
+
+
+class VoiceValidationError(RuntimeError):
+    """Explicit client/reference validation failure (never falls back to a stock speaker)."""
+
+    def __init__(self, message: str, code: str = "VOICE_VALIDATION_ERROR"):
+        super().__init__(message)
+        self.code = code
+
+
+def _is_valid_owned_r2_key(key: Any, user_id: str) -> bool:
+    if not isinstance(key, str):
+        return False
+    trimmed = key.strip()
+    if not trimmed or not user_id:
+        return False
+    if ".." in trimmed or "\\" in trimmed:
+        return False
+    prefix = f"users/{user_id}/"
+    return trimmed.startswith(prefix) and len(trimmed) > len(prefix)
+
+
+def _resolve_voice_target(
+    voice_id_raw: Any,
+    is_custom_flag: Any,
+    reference_r2_key: Any,
+    user_id: str,
+) -> tuple[str, str, str | None]:
+    """
+    Strictly distinguish known stock presets from custom voice profiles.
+    Returns ("preset", voice_id, None) or ("custom", voice_id, reference_r2_key).
+    Raises VoiceValidationError instead of ever defaulting to a stock voice.
+    """
+    voice_id = str(voice_id_raw).strip() if voice_id_raw is not None else ""
+    if not voice_id:
+        raise VoiceValidationError(
+            "No voice was selected. No alternate voice was substituted. Please retry or explicitly choose a voice.",
+            code="MISSING_VOICE_ID",
+        )
+
+    is_explicit_custom = is_custom_flag is True
+    has_ref_key = isinstance(reference_r2_key, str) and bool(reference_r2_key.strip())
+
+    if is_explicit_custom or has_ref_key or voice_id not in KNOWN_STOCK_PRESET_IDS:
+        if "/" in voice_id or "\\" in voice_id or ".." in voice_id:
+            raise VoiceValidationError(
+                "Invalid custom voice profile ID. No alternate voice was substituted. Please retry or select another voice.",
+                code="INVALID_CUSTOM_VOICE_ID",
+            )
+        if not has_ref_key:
+            raise VoiceValidationError(
+                f"Voice '{voice_id}' could not be resolved to an owned custom reference or recognized preset. "
+                "No alternate voice was substituted. Please retry or explicitly choose another voice.",
+                code="MISSING_CUSTOM_REFERENCE",
+            )
+        ref_key = str(reference_r2_key).strip()
+        if not _is_valid_owned_r2_key(ref_key, user_id):
+            raise VoiceValidationError(
+                "Custom voice reference key is missing or invalid for this account. "
+                "No alternate voice was substituted. Please retry or explicitly choose another voice.",
+                code="INVALID_CUSTOM_REFERENCE_KEY",
+            )
+        return "custom", voice_id, ref_key
+
+    return "preset", voice_id, None
+
 
 def _get_r2_client():
     import boto3
@@ -322,6 +391,12 @@ class VoiceEngine:
         import numpy as np
         import soundfile as sf
 
+        if voice_id not in KNOWN_STOCK_PRESET_IDS:
+            raise VoiceValidationError(
+                f"Unknown stock voice preset '{voice_id}'. No alternate voice was substituted.",
+                code="UNKNOWN_PRESET_ID",
+            )
+
         edge_voice = EDGE_VOICE_PRESET_MAP.get(voice_id)
         if edge_voice:
             try:
@@ -370,9 +445,13 @@ class VoiceEngine:
                         if samples.size > 240:
                             return samples, int(sr), edge_voice
             except Exception as exc:
-                print(f"[WONDER VoiceEngine] Edge-TTS fallback to Kokoro ({voice_id}): {exc}")
+                print(f"[WONDER VoiceEngine] Edge-TTS fallback to mapped Kokoro voice ({voice_id}): {exc}")
 
-        kokoro_voice = VOICE_PRESET_MAP.get(voice_id, "af_heart")
+        kokoro_voice = VOICE_PRESET_MAP.get(voice_id)
+        if not kokoro_voice:
+            raise RuntimeError(
+                f"Preset voice '{voice_id}' is unavailable right now. Please retry or select another voice."
+            )
         pipe = self.pipeline_b if kokoro_voice.startswith("b") else self.pipeline_a
         chunks = [audio for _, _, audio in pipe(script, voice=kokoro_voice, speed=speed)]
         if not chunks:
@@ -492,7 +571,11 @@ class VoiceEngine:
         segments, _ = whisper.transcribe(str(f5_wav_path), beam_size=5, language="en")
         ref_text = " ".join(seg.text.strip() for seg in segments).strip()
         if not ref_text:
-            ref_text = "Good morning from Lagos, welcome to my studio voice on WONDER."
+            raise VoiceValidationError(
+                "No clear speech could be transcribed from the custom voice reference audio. "
+                "Please upload a clearer recording or select another voice.",
+                code="UNREADABLE_REFERENCE_AUDIO",
+            )
         elif ref_text[-1] not in ".!?":
             ref_text += "."
 
@@ -537,14 +620,38 @@ class VoiceEngine:
             pass
 
         # Automatically upgrade v1 / unanalyzed voice clone to v2 profile
+        if not _is_valid_owned_r2_key(reference_r2_key, user_id):
+            raise VoiceValidationError(
+                "Custom voice reference key is missing or invalid for this account. "
+                "No alternate voice was substituted. Please retry or explicitly choose another voice.",
+                code="INVALID_CUSTOM_REFERENCE_KEY",
+            )
         raw_path = _download_r2_key(reference_r2_key, tmp / "raw_upgrade_ref")
+        if not raw_path.exists() or raw_path.stat().st_size <= 256:
+            raise VoiceValidationError(
+                "Custom voice reference audio is empty or unreadable. "
+                "No alternate voice was substituted. Please re-upload your reference or select another voice.",
+                code="UNREADABLE_REFERENCE_AUDIO",
+            )
         upgraded_wav, meta, _ = self._analyze_and_build_profile(raw_path, tmp, user_id, voice_id)
-        return upgraded_wav, str(meta.get("refText", ""))
+        if not meta.get("refText"):
+            raise VoiceValidationError(
+                "Custom voice reference transcript could not be resolved. "
+                "No alternate voice was substituted. Please retry or choose another voice.",
+                code="UNREADABLE_REFERENCE_AUDIO",
+            )
+        return upgraded_wav, str(meta["refText"])
 
     @modal.method()
     def ensure_preset_reference_r2(self, voice_id: str) -> str:
         """Ensure a clean 6s preset reference WAV exists in R2 for Seed-VC preset conversions."""
         import soundfile as sf
+
+        if voice_id not in KNOWN_STOCK_PRESET_IDS:
+            raise VoiceValidationError(
+                f"Unknown stock voice preset '{voice_id}'. No alternate voice was substituted.",
+                code="UNKNOWN_PRESET_ID",
+            )
 
         r2_key = f"presets/voices/{voice_id}.wav"
         s3 = _get_r2_client()
@@ -577,8 +684,11 @@ class VoiceEngine:
         profile_id = str(data.get("voiceProfileId") or job_id)
 
         try:
-            if not reference_key:
-                raise RuntimeError("Missing referenceR2Key for voice cloning")
+            if not _is_valid_owned_r2_key(reference_key, user_id):
+                raise VoiceValidationError(
+                    "Missing or invalid reference audio key for voice cloning. Please upload a valid recording and retry.",
+                    code="INVALID_CUSTOM_REFERENCE_KEY",
+                )
 
             _notify_webhook(
                 webhook_url,
@@ -617,7 +727,7 @@ class VoiceEngine:
             print(f"[WONDER VoiceEngine] Clone error: {exc}")
             user_err = (
                 str(exc)[:480]
-                if "too short" in str(exc).lower()
+                if isinstance(exc, VoiceValidationError) or "too short" in str(exc).lower()
                 else "Unable to analyze voice sample. Please try again with a clear recording."
             )
             _notify_webhook(
@@ -627,6 +737,7 @@ class VoiceEngine:
                     "status": "failed",
                     "stepMessage": "Voice analysis failed",
                     "errorMessage": user_err,
+                    "retryable": True,
                 },
             )
             raise
@@ -640,29 +751,38 @@ class VoiceEngine:
         webhook_secret = job.get("webhookSecret")
 
         script = str(data.get("script", "")).strip()
-        voice_id = str(data.get("voiceId", "tunde-ng"))
         speed = float(max(0.75, min(1.3, float(data.get("speed", 1.0)))))
         stability = float(data.get("stability", 88))
         expressiveness = float(data.get("expressiveness", 50))
         fmt = str(data.get("format", "WAV 48kHz"))
+        is_custom_flag = data.get("isCustomVoice")
         reference_r2_key = data.get("referenceR2Key")
+        mode = "unknown"
 
         try:
-            is_cloned_voice = bool(reference_r2_key)
-            if is_cloned_voice:
-                _notify_webhook(
-                    webhook_url,
-                    webhook_secret,
-                    {
-                        "status": "processing",
-                        "progressPercent": 35,
-                        "stepMessage": "Generating voice audio...",
-                    },
-                )
+            mode, voice_id, validated_ref_key = _resolve_voice_target(
+                data.get("voiceId"),
+                is_custom_flag,
+                reference_r2_key,
+                user_id,
+            )
+
+            _notify_webhook(
+                webhook_url,
+                webhook_secret,
+                {
+                    "status": "processing",
+                    "progressPercent": 35,
+                    "stepMessage": "Generating voice audio...",
+                },
+            )
+
+            if mode == "custom":
+                assert validated_ref_key is not None
                 with tempfile.TemporaryDirectory() as tmpdir:
                     tmp = Path(tmpdir)
                     ref_wav, ref_text = self._load_or_upgrade_f5_profile(
-                        user_id, voice_id, str(reference_r2_key), tmp
+                        user_id, voice_id, validated_ref_key, tmp
                     )
                     f5 = self._get_f5_tts()
                     cfg_strength = round(1.6 + (stability / 100.0) * 1.1, 2)
@@ -685,15 +805,6 @@ class VoiceEngine:
                     wav_out, sample_rate, _ = f5.infer(**infer_kwargs)
                     samples = wav_out
             else:
-                _notify_webhook(
-                    webhook_url,
-                    webhook_secret,
-                    {
-                        "status": "processing",
-                        "progressPercent": 35,
-                        "stepMessage": "Generating voice audio...",
-                    },
-                )
                 samples, sample_rate, _ = self._run_preset_tts(
                     script, voice_id, speed, expressiveness
                 )
@@ -714,14 +825,31 @@ class VoiceEngine:
             return {"status": "completed", "outputUrl": output_url}
 
         except Exception as exc:
-            print(f"[WONDER VoiceEngine] TTS error: {exc}")
+            print(f"[WONDER VoiceEngine] TTS error (mode={mode}): {exc}")
+            if isinstance(exc, VoiceValidationError):
+                user_err = str(exc)[:480]
+                err_code = exc.code
+            elif mode == "custom":
+                user_err = (
+                    "Custom voice generation failed because the selected voice reference or provider was unavailable. "
+                    "No alternate voice was substituted. Please retry or explicitly choose another voice."
+                )
+                err_code = "CUSTOM_VOICE_GENERATION_FAILED"
+            else:
+                user_err = (
+                    "Unable to generate voice audio with the selected preset right now. "
+                    "No alternate voice was substituted. Please retry or choose another voice."
+                )
+                err_code = "PRESET_VOICE_GENERATION_FAILED"
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
                 {
                     "status": "failed",
                     "stepMessage": "Voice generation failed",
-                    "errorMessage": "Unable to generate voice audio. Please try again.",
+                    "errorMessage": user_err,
+                    "errorCode": err_code,
+                    "retryable": True,
                 },
             )
             raise
@@ -749,12 +877,23 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
 
     source_key = data.get("sourceR2Key")
     target_ref_key = data.get("targetReferenceR2Key")
-    target_voice_id = str(data.get("targetVoiceId", "tunde-ng"))
+    is_custom_flag = data.get("isCustomVoice")
     fmt = str(data.get("format", "WAV 48kHz"))
+    mode = "unknown"
 
     try:
-        if not source_key:
-            raise RuntimeError("Missing sourceR2Key for voice conversion")
+        if not _is_valid_owned_r2_key(source_key, user_id):
+            raise VoiceValidationError(
+                "Missing or invalid source audio key for voice conversion. Please re-upload your source clip and retry.",
+                code="INVALID_SOURCE_AUDIO_KEY",
+            )
+
+        mode, target_voice_id, validated_target_ref_key = _resolve_voice_target(
+            data.get("targetVoiceId"),
+            is_custom_flag,
+            target_ref_key,
+            user_id,
+        )
 
         _notify_webhook(
             webhook_url,
@@ -772,20 +911,35 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
             src_wav = _condition_studio_wav(src_raw, tmp / "src_clean.wav", max_seconds=90)
 
             target_wav = tmp / "target_clean.wav"
-            if target_ref_key:
+            if mode == "custom":
+                assert validated_target_ref_key is not None
                 vc_profile_key = f"users/{user_id}/voice/profiles/{target_voice_id}_vc.wav"
                 base_profile_key = f"users/{user_id}/voice/profiles/{target_voice_id}.wav"
                 loaded = False
                 for candidate_key in (vc_profile_key, base_profile_key):
                     try:
                         _download_r2_key(candidate_key, target_wav)
-                        loaded = True
-                        break
+                        if target_wav.exists() and target_wav.stat().st_size > 256:
+                            loaded = True
+                            break
                     except Exception:
                         continue
                 if not loaded:
-                    raw_t = _download_r2_key(str(target_ref_key), tmp / "target_raw")
-                    _condition_studio_wav(raw_t, target_wav, max_seconds=25)
+                    try:
+                        raw_t = _download_r2_key(validated_target_ref_key, tmp / "target_raw")
+                        _condition_studio_wav(raw_t, target_wav, max_seconds=25)
+                    except Exception as ref_exc:
+                        raise VoiceValidationError(
+                            "Custom target voice reference could not be downloaded or decoded. "
+                            "No alternate voice was substituted. Please retry or explicitly select another voice.",
+                            code="UNREADABLE_REFERENCE_AUDIO",
+                        ) from ref_exc
+                if not target_wav.exists() or target_wav.stat().st_size <= 256:
+                    raise VoiceValidationError(
+                        "Custom target voice reference is empty or unreadable. "
+                        "No alternate voice was substituted. Please retry or explicitly select another voice.",
+                        code="UNREADABLE_REFERENCE_AUDIO",
+                    )
             else:
                 preset_key = VoiceEngine().ensure_preset_reference_r2.remote(target_voice_id)
                 _download_r2_key(preset_key, target_wav)
@@ -853,14 +1007,31 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
         return {"status": "completed", "outputUrl": output_url}
 
     except Exception as exc:
-        print(f"[WONDER VoiceEngine] Voice conversion error: {exc}")
+        print(f"[WONDER VoiceEngine] Voice conversion error (mode={mode}): {exc}")
+        if isinstance(exc, VoiceValidationError):
+            user_err = str(exc)[:480]
+            err_code = exc.code
+        elif mode == "custom":
+            user_err = (
+                "Custom voice conversion failed because the selected target voice reference or provider was unavailable. "
+                "No alternate voice was substituted. Please retry or explicitly choose another voice."
+            )
+            err_code = "CUSTOM_VOICE_CONVERSION_FAILED"
+        else:
+            user_err = (
+                "Unable to convert voice with the selected preset right now. "
+                "No alternate voice was substituted. Please retry or choose another voice."
+            )
+            err_code = "PRESET_VOICE_CONVERSION_FAILED"
         _notify_webhook(
             webhook_url,
             webhook_secret,
             {
                 "status": "failed",
                 "stepMessage": "Voice conversion failed",
-                "errorMessage": "Unable to convert voice. Please try again with a clearer audio clip.",
+                "errorMessage": user_err,
+                "errorCode": err_code,
+                "retryable": True,
             },
         )
         raise

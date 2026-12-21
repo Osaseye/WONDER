@@ -34,7 +34,21 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(errBody.error || `API request failed (${res.status})`);
+    const err = new Error(errBody.error || `API request failed (${res.status})`) as Error & {
+      status?: number;
+      code?: string;
+      issues?: unknown[];
+      recoveryActions?: string[];
+      pictureEndSec?: number;
+      narrationEndSec?: number;
+    };
+    err.status = res.status;
+    if (typeof errBody.code === 'string') err.code = errBody.code;
+    if (Array.isArray(errBody.issues)) err.issues = errBody.issues;
+    if (Array.isArray(errBody.recoveryActions)) err.recoveryActions = errBody.recoveryActions;
+    if (typeof errBody.pictureEndSec === 'number') err.pictureEndSec = errBody.pictureEndSec;
+    if (typeof errBody.narrationEndSec === 'number') err.narrationEndSec = errBody.narrationEndSec;
+    throw err;
   }
 
   return (await res.json()) as T;
@@ -106,6 +120,7 @@ export type ProjectExportPayload = Partial<ExportTimelineEdl> & {
   burnCaptions?: boolean;
   captions?: CaptionCue[];
   muteV1Audio?: boolean;
+  v1MasterVolume?: number;
   videoR2Keys?: string[];
   audioR2Keys?: string[];
 };

@@ -183,8 +183,18 @@ def _notify_webhook(
         print(f"[WONDER VisualEngine] Webhook warning: {exc}")
 
 
-def _probe_video_meta(video_path: Path) -> tuple[int, int, float]:
-    """Return (width, height, duration_sec) accounting for rotation metadata."""
+def _probe_video_meta(video_path: Path, strict: bool = False) -> tuple[int, int, float]:
+    """Return (width, height, duration_sec) accounting for rotation metadata.
+
+    When ``strict=True``, raise RuntimeError if the file is missing, empty,
+    unreadable by ffprobe, or contains no valid video stream.
+    """
+    if strict:
+        if not video_path.exists() or not video_path.is_file():
+            raise RuntimeError(f"Expected video output file is missing: {video_path.name}")
+        if video_path.stat().st_size <= 0:
+            raise RuntimeError(f"Expected video output file is empty: {video_path.name}")
+
     cmd = [
         "ffprobe",
         "-v",
@@ -192,29 +202,57 @@ def _probe_video_meta(video_path: Path) -> tuple[int, int, float]:
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=width,height,duration:stream_tags=rotate:side_data_list",
+        "stream=width,height,duration:stream_tags=rotate:side_data_list:format=duration",
         "-of",
         "json",
         str(video_path),
     ]
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    w, h, dur = 720, 1280, 10.0
-    if res.returncode == 0:
-        try:
-            info = json.loads(res.stdout)
-            stream = (info.get("streams") or [{}])[0]
-            w = int(stream.get("width") or 720)
-            h = int(stream.get("height") or 1280)
-            dur = float(stream.get("duration") or 10.0)
-            rot = int((stream.get("tags") or {}).get("rotate") or 0)
-            for sd in stream.get("side_data_list") or []:
-                if "rotation" in sd:
-                    rot = int(sd["rotation"])
-            if abs(rot) in (90, 270):
-                w, h = h, w
-        except Exception:
-            pass
-    return w, h, dur
+    if res.returncode != 0:
+        if strict:
+            err_detail = (res.stderr or res.stdout or "").strip()[:300]
+            raise RuntimeError(
+                f"Video output file is unreadable ({video_path.name}): {err_detail or f'ffprobe rc={res.returncode}'}"
+            )
+        return 720, 1280, 10.0
+
+    try:
+        info = json.loads(res.stdout)
+        streams = info.get("streams") or []
+        if not streams:
+            if strict:
+                raise RuntimeError(f"Video output file has no video stream: {video_path.name}")
+            return 720, 1280, 10.0
+        stream = streams[0]
+        raw_w = stream.get("width")
+        raw_h = stream.get("height")
+        if strict and (not raw_w or not raw_h):
+            raise RuntimeError(
+                f"Video output file is missing valid dimensions: {video_path.name}"
+            )
+        w = int(raw_w or 720)
+        h = int(raw_h or 1280)
+        dur_raw = stream.get("duration") or (info.get("format") or {}).get("duration")
+        dur = float(dur_raw or (0.0 if strict else 10.0))
+        rot = int((stream.get("tags") or {}).get("rotate") or 0)
+        for sd in stream.get("side_data_list") or []:
+            if "rotation" in sd:
+                rot = int(sd["rotation"])
+        if abs(rot) in (90, 270):
+            w, h = h, w
+        if strict and (w <= 0 or h <= 0):
+            raise RuntimeError(
+                f"Video output file has invalid dimensions {w}x{h}: {video_path.name}"
+            )
+        return w, h, dur
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        if strict:
+            raise RuntimeError(
+                f"Failed to parse video metadata for {video_path.name}: {exc}"
+            ) from exc
+        return 720, 1280, 10.0
 
 
 def _ensure_wan_weights() -> Path:
@@ -313,12 +351,19 @@ class VisualEngine:
         webhook_url = job.get("webhookUrl")
         webhook_secret = job.get("webhookSecret")
 
-        resolution = str(data.get("resolution", "1080p"))
-        target_short_side = 2160 if resolution == "4K" else 1080
+        resolution = str(data.get("resolution", "720p"))
+        pipeline = "wan2.2-animate-14b-replace-relight"
+        max_native_short_side = 720
+        target_short_side = 720
         driving_key = data.get("drivingVideoR2Key")
-        source_keys: list[str] = list(data.get("sourceR2Keys", []))
+        source_keys: list[str] = [str(k) for k in (data.get("sourceR2Keys") or [])]
 
         try:
+            if resolution not in {"720p"}:
+                raise ValueError(
+                    f"Unsupported or unverified visual resolution '{resolution}'. "
+                    f"Pipeline '{pipeline}' renders at max 720p native (720x1280 / 1280x720)."
+                )
             _notify_webhook(
                 webhook_url,
                 webhook_secret,
@@ -338,9 +383,20 @@ class VisualEngine:
                 if not source_keys:
                     raise RuntimeError("Missing source photo for visual transfer")
 
+                selected_source_key = source_keys[0]
+                unused_source_keys = source_keys[1:]
+                print(
+                    f"[WONDER VisualEngine] Job={job_id} scope={scope} pipeline={pipeline} "
+                    f"requested_resolution={resolution} driving_key={driving_key} "
+                    f"selected_reference_key={selected_source_key} "
+                    f"all_reference_keys={source_keys} "
+                    f"unused_reference_keys={unused_source_keys}"
+                )
+
                 driving_raw = _download_r2_key(str(driving_key), tmp / "driving_raw.mp4")
 
                 # Normalize driving video to Wan 2.2 native 16fps (2x fewer diffusion chunks -> 2x faster on H100)
+                # Note: Ubuntu 22.04 apt FFmpeg (4.4.x) uses `-vsync cfr`; FFmpeg 5.1+ / 9.x requires `-fps_mode cfr`.
                 max_dur_sec = max(2, min(16, int(data.get("maxDurationSec") or 16)))
                 driving_path = tmp / "driving.mp4"
                 subprocess.run(
@@ -375,9 +431,9 @@ class VisualEngine:
                 )
 
                 # Download primary source photo (convert to clean JPEG for Wan2.2 preprocessor)
-                raw_ext = Path(str(source_keys[0])).suffix.lower()
+                raw_ext = Path(selected_source_key).suffix.lower()
                 ext = raw_ext if raw_ext in {".png", ".jpg", ".jpeg", ".webp"} else ".jpg"
-                src_raw = _download_r2_key(str(source_keys[0]), tmp / f"source_raw{ext}")
+                src_raw = _download_r2_key(selected_source_key, tmp / f"source_raw{ext}")
                 source_path = tmp / "source.jpg"
                 from PIL import Image, ImageOps
 
@@ -556,16 +612,13 @@ class VisualEngine:
                     )
                 print(f"[WONDER VisualEngine] Wan2.2 generate finished in {time.monotonic() - t_gen:.1f}s")
 
-                # Locate output MP4 (either --save_file or newest .mp4 created in WAN_REPO_DIR)
-                if not wan_raw_out.exists():
-                    mp4s = sorted(
-                        Path(WAN_REPO_DIR).glob("animate-14B*.mp4"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                    if not mp4s:
-                        raise RuntimeError("Wan 2.2-Animate produced no output video file.")
-                    wan_raw_out = mp4s[0]
+                # Require this job's own validated output file (no shared-directory newest-file fallback)
+                raw_w, raw_h, raw_dur = _probe_video_meta(wan_raw_out, strict=True)
+                print(
+                    f"[WONDER VisualEngine] Job={job_id} validated raw Wan2.2 output "
+                    f"path={wan_raw_out} size={wan_raw_out.stat().st_size}B "
+                    f"actual_raw={raw_w}x{raw_h} duration={raw_dur:.3f}s"
+                )
 
                 _notify_webhook(
                     webhook_url,
@@ -577,15 +630,14 @@ class VisualEngine:
                     },
                 )
 
-                out_w, out_h, _ = _probe_video_meta(wan_raw_out)
-                short_side = min(out_w, out_h)
+                short_side = min(raw_w, raw_h)
                 if short_side > target_short_side:
                     scale_ratio = target_short_side / float(short_side)
-                    final_w = max(2, (int(round(out_w * scale_ratio)) // 2) * 2)
-                    final_h = max(2, (int(round(out_h * scale_ratio)) // 2) * 2)
+                    final_w = max(2, (int(round(raw_w * scale_ratio)) // 2) * 2)
+                    final_h = max(2, (int(round(raw_h * scale_ratio)) // 2) * 2)
                 else:
-                    final_w = max(2, (out_w // 2) * 2)
-                    final_h = max(2, (out_h // 2) * 2)
+                    final_w = max(2, (raw_w // 2) * 2)
+                    final_h = max(2, (raw_h // 2) * 2)
 
                 subprocess.run(
                     [
@@ -621,6 +673,16 @@ class VisualEngine:
                     stderr=subprocess.PIPE,
                 )
 
+                actual_w, actual_h, actual_dur = _probe_video_meta(out_path, strict=True)
+                actual_res_label = f"{actual_w}x{actual_h}"
+                print(
+                    f"[WONDER VisualEngine] Job={job_id} complete scope={scope} "
+                    f"pipeline={pipeline} selected_reference_key={selected_source_key} "
+                    f"requested_resolution={resolution} target_area={res_w}x{res_h} "
+                    f"actual_output={actual_res_label} duration={actual_dur:.3f}s "
+                    f"max_native_short_side={max_native_short_side}"
+                )
+
                 output_url = _upload_visual_to_r2(out_path, user_id, job_id, scope)
 
                 _notify_webhook(
@@ -631,15 +693,29 @@ class VisualEngine:
                         "progressPercent": 100,
                         "stepMessage": "Visual transfer complete",
                         "outputUrl": output_url,
+                        "width": actual_w,
+                        "height": actual_h,
+                        "durationSec": round(actual_dur, 3),
+                        "engine": pipeline,
+                        "scope": scope,
+                        "selectedReferenceKey": selected_source_key,
+                        "requestedResolution": resolution,
+                        "actualResolution": actual_res_label,
                     },
                 )
                 return {
                     "status": "completed",
                     "outputUrl": output_url,
                     "device": self.gpu_name,
-                    "engine": "wan2.2-animate-14b-replace-relight",
-                    "width": final_w,
-                    "height": final_h,
+                    "engine": pipeline,
+                    "scope": scope,
+                    "pipeline": pipeline,
+                    "selectedReferenceKey": selected_source_key,
+                    "requestedResolution": resolution,
+                    "actualResolution": actual_res_label,
+                    "width": actual_w,
+                    "height": actual_h,
+                    "durationSec": round(actual_dur, 3),
                 }
 
         except Exception as exc:

@@ -68,20 +68,23 @@ import {
   probeVideoEmbeddedAudio,
   StudioRealtimeAudioMixer,
 } from '@/lib/createMediaEngine';
-import type {
-  ActiveTrack,
-  AspectMode,
-  AudioSegmentSpec,
-  CanvasFitMode,
-  CaptionCue,
-  CaptionStylePreset,
-  ColorLookPreset,
-  ExportTimelineEdl,
-  PipCorner,
-  PipPlacement,
-  SeamTransitionType,
-  V2LayoutMode,
-  VideoSegmentSpec,
+import {
+  mergeAdjacentSegments,
+  resolveV1MasterVolume,
+  validateExportTimeline,
+  type ActiveTrack,
+  type AspectMode,
+  type AudioSegmentSpec,
+  type CanvasFitMode,
+  type CaptionCue,
+  type CaptionStylePreset,
+  type ColorLookPreset,
+  type ExportTimelineEdl,
+  type PipCorner,
+  type PipPlacement,
+  type SeamTransitionType,
+  type V2LayoutMode,
+  type VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
 import stageVideoImg from '@/assets/stage-video.jpg';
 import faceMorphA from '@/assets/face-morph-a.jpg';
@@ -1590,69 +1593,46 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
   const mergeSegment = (track: ActiveTrack, segmentId: string) => {
     setContextMenu(null);
-    const mergeInList = <
-      T extends {
-        segmentId: string;
-        sourceUrl?: string | null;
-        r2Key?: string | null;
-        sourceDurationSec: number;
-        trimIn: number;
-        trimOut: number;
-        timelineStartSec: number;
-      },
-    >(
-      list: T[]
-    ): T[] | null => {
-      if (list.length <= 1) return null;
-      const idx = list.findIndex((s) => s.segmentId === segmentId);
-      if (idx < 0) return null;
-      const firstIdx = idx < list.length - 1 ? idx : idx - 1;
-      const a = list[firstIdx];
-      const b = list[firstIdx + 1];
-
-      const sameSource =
-        (a.sourceUrl && a.sourceUrl === b.sourceUrl) ||
-        (a.r2Key && a.r2Key === b.r2Key) ||
-        (!a.sourceUrl && !b.sourceUrl && !a.r2Key && !b.r2Key);
-
-      const mergedDur = Math.max(0.5, a.trimOut - a.trimIn) + Math.max(0.5, b.trimOut - b.trimIn);
-      const unified: T = sameSource
-        ? {
-            ...a,
-            sourceDurationSec: Math.max(a.sourceDurationSec, a.trimIn + mergedDur),
-            trimOut: Number((a.trimIn + mergedDur).toFixed(2)),
-          }
-        : {
-            ...a,
-            sourceDurationSec: Math.max(a.sourceDurationSec, a.trimIn + mergedDur),
-            trimOut: Number(Math.min(Math.max(a.sourceDurationSec, a.trimIn + mergedDur), a.trimIn + mergedDur).toFixed(2)),
-          };
-
-      const next = [...list];
-      next.splice(firstIdx, 2, unified);
-      return computeMagneticTrackLayout(next);
-    };
-
     if (track === 'video') {
-      const next = mergeInList(v1Segments);
-      if (!next) return;
+      const result = mergeAdjacentSegments(v1Segments, segmentId, {
+        layoutFn: computeMagneticTrackLayout,
+      });
+      if (!result.ok) {
+        toast.error('Cannot merge clips', { description: result.reason });
+        return;
+      }
       pushHistory();
-      setV1Segments(next);
+      setV1Segments(result.segments);
     } else if (track === 'video2') {
-      const next = mergeInList(v2Segments);
-      if (!next) return;
+      const result = mergeAdjacentSegments(v2Segments, segmentId, {
+        layoutFn: computeMagneticTrackLayout,
+      });
+      if (!result.ok) {
+        toast.error('Cannot merge clips', { description: result.reason });
+        return;
+      }
       pushHistory();
-      setV2Segments(next);
+      setV2Segments(result.segments);
     } else if (track === 'audio') {
-      const next = mergeInList(a1Segments);
-      if (!next) return;
+      const result = mergeAdjacentSegments(a1Segments, segmentId, {
+        layoutFn: computeMagneticTrackLayout,
+      });
+      if (!result.ok) {
+        toast.error('Cannot merge clips', { description: result.reason });
+        return;
+      }
       pushHistory();
-      setA1Segments(next);
+      setA1Segments(result.segments);
     } else {
-      const next = mergeInList(a2Segments);
-      if (!next) return;
+      const result = mergeAdjacentSegments(a2Segments, segmentId, {
+        layoutFn: computeMagneticTrackLayout,
+      });
+      if (!result.ok) {
+        toast.error('Cannot merge clips', { description: result.reason });
+        return;
+      }
       pushHistory();
-      setA2Segments(next);
+      setA2Segments(result.segments);
     }
     toast.success('Merged into one unified clip');
   };
@@ -1877,6 +1857,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       panY: seg.panY ?? 50,
       zoom: seg.zoom ?? 1,
       colorLook: seg.colorLook ?? 'none',
+      isFreezeFrame: true,
       thumbnails: [freezeImg, freezeImg],
     };
 
@@ -1908,7 +1889,9 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       );
     }
 
-    toast.success('Inserted 2s Freeze Frame');
+    toast.success('Inserted 2s Freeze Frame (preview only)', {
+      description: 'Remove or relink this freeze hold before cloud export until freeze rendering is enabled.',
+    });
   };
 
   const updateSegmentSpeed = (track: ActiveTrack, segmentId: string, rate: number) => {
@@ -2671,7 +2654,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setCaptionStyle(draft.captionStyle ?? 'pill');
     setCaptionPosY(typeof draft.captionPosY === 'number' ? draft.captionPosY : 84);
     setV1Muted(Boolean(draft.v1Muted));
-    setV1MasterVolume(typeof draft.v1MasterVolume === 'number' ? draft.v1MasterVolume : 0.85);
+    const draftWithLegacy = draft as StudioProjectDraft & { v1Volume?: number };
+    setV1MasterVolume(
+      draft.v1MasterVolume !== undefined || draftWithLegacy.v1Volume !== undefined
+        ? resolveV1MasterVolume({
+            v1MasterVolume: draft.v1MasterVolume,
+            v1Volume: draftWithLegacy.v1Volume,
+          })
+        : 0.85
+    );
     setA1MasterVolume(typeof draft.a1MasterVolume === 'number' ? draft.a1MasterVolume : 1);
     setA2MasterVolume(typeof draft.a2MasterVolume === 'number' ? draft.a2MasterVolume : 0.6);
     setAutoDuckA2(draft.autoDuckA2 !== false);
@@ -3126,21 +3117,29 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
     try {
       const latest = await flushPendingUploads();
-      const allRequiredSegs: Array<{ title: string; sourceUrl?: string | null; r2Key?: string | null; assetId?: string | null }> = [
-        ...latest.v1,
-        ...latest.v2,
-        ...latest.a1.filter((s) => !s.muted),
-        ...latest.a2.filter((s) => !s.muted),
-      ];
 
-      // Block export if any user-uploaded local blob failed to reach cloud storage (never silently drop clips)
-      const incompleteUploads = allRequiredSegs.filter(
-        (seg) => seg.sourceUrl?.startsWith('blob:') && !hasCloudMedia(seg)
+      // Pre-dispatch validation (C03, C05): validate every required segment BEFORE filtering or charging.
+      const validation = validateExportTimeline(
+        {
+          v1Segments: latest.v1,
+          v2Segments: latest.v2,
+          a1Segments: latest.a1,
+          a2Segments: latest.a2,
+        },
+        { hasCloudMediaFn: hasCloudMedia }
       );
-      if (incompleteUploads.length > 0) {
-        const names = incompleteUploads.map((s) => `"${s.title}"`).slice(0, 2).join(', ');
-        toast.error('Upload incomplete — cannot export yet', {
-          description: `${names} did not finish uploading to cloud storage. Remove or re-upload before exporting.`,
+      if (!validation.ok) {
+        const primaryIssue = validation.issues[0];
+        const heading =
+          primaryIssue.code === 'INCOMPLETE_UPLOAD'
+            ? 'Upload incomplete — cannot export yet'
+            : primaryIssue.code === 'UNSUPPORTED_FREEZE_FRAME'
+              ? 'Freeze frame hold cannot be exported yet'
+              : primaryIssue.code === 'NARRATION_EXCEEDS_PICTURE'
+                ? 'Audio is longer than picture'
+                : 'Missing or invalid clip — cannot export';
+        toast.error(heading, {
+          description: primaryIssue.message,
         });
         return;
       }
@@ -3184,6 +3183,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           fadeOutSec: seg.fadeOutSec ?? 0,
           colorLook: seg.colorLook ?? 'none',
           linkedAudioSegId: seg.linkedAudioSegId ?? null,
+          ...(seg.isFreezeFrame ? { isFreezeFrame: true } : {}),
         });
 
         const mapA = (
@@ -3209,7 +3209,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           playbackRate: clampPlaybackRate(seg.playbackRate),
         });
 
-        const edl: ExportTimelineEdl & { muteV1Audio?: boolean; v1MasterVolume?: number } = {
+        const edl: ExportTimelineEdl = {
           aspectRatio: aspect,
           resolution,
           v2LayoutMode,
@@ -3223,7 +3223,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           a2Segments: cloudA2.map((s) => mapA(s, a2MasterVolume, true)),
           burnCaptions: burnCaptions && captions.length > 0,
           captions: burnCaptions ? captions : [],
-          muteV1Audio: v1Muted || v1MasterVolume <= 0.01,
+          muteV1Audio: v1Muted || v1MasterVolume <= 0,
           v1MasterVolume: v1Muted ? 0 : Number(v1MasterVolume.toFixed(3)),
         };
 

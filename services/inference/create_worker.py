@@ -253,6 +253,28 @@ def _normalize_volume(raw_vol: Any, default: float = 1.0) -> float:
     return min(vol, 2.5)
 
 
+def _resolve_v1_master_volume(
+    edl: dict[str, Any],
+    data: dict[str, Any] | None = None,
+) -> float:
+    """
+    Standardize on `v1MasterVolume`. Read legacy `v1Volume` ONLY when `v1MasterVolume`
+    is absent (missing or None). Preserve explicit 0 and mute.
+    """
+    root = data if isinstance(data, dict) else {}
+    if bool(edl.get("muteV1Audio") or root.get("muteV1Audio") or False):
+        return 0.0
+    if "v1MasterVolume" in edl and edl.get("v1MasterVolume") is not None:
+        return _normalize_volume(edl.get("v1MasterVolume"), default=1.0)
+    if "v1MasterVolume" in root and root.get("v1MasterVolume") is not None:
+        return _normalize_volume(root.get("v1MasterVolume"), default=1.0)
+    if "v1Volume" in edl and edl.get("v1Volume") is not None:
+        return _normalize_volume(edl.get("v1Volume"), default=1.0)
+    if "v1Volume" in root and root.get("v1Volume") is not None:
+        return _normalize_volume(root.get("v1Volume"), default=1.0)
+    return 1.0
+
+
 def _extract_16k_mono_wav(source_path: Path, wav_out: Path) -> bool:
     """Extract 16kHz mono PCM WAV for Faster-Whisper. Returns False if source has no audio."""
     info = _probe_media_info(source_path)
@@ -754,7 +776,7 @@ def render_timeline_export(job: dict[str, Any]) -> dict[str, Any]:
         caption_pos_y = 84.0
 
     mute_v1_audio = bool(edl.get("muteV1Audio") or data.get("muteV1Audio") or False)
-    v1_volume = _normalize_volume(edl.get("v1Volume", data.get("v1Volume", 1.0)), default=1.0)
+    v1_volume = _resolve_v1_master_volume(edl, data)
     auto_duck_a2 = edl.get("autoDuckA2", data.get("autoDuckA2", True)) is not False
 
     try:
