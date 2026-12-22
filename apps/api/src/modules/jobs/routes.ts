@@ -26,14 +26,180 @@ function extractOwnedR2KeyFromUrl(
   return null;
 }
 
+export const outputMetadataSchema = z
+  .object({
+    durationSec: z.number().nonnegative().nullable().optional(),
+    width: z.number().int().positive().nullable().optional(),
+    height: z.number().int().positive().nullable().optional(),
+    fps: z.number().positive().nullable().optional(),
+    sampleRate: z.number().int().positive().nullable().optional(),
+    hasAudio: z.boolean().nullable().optional(),
+    hasVideo: z.boolean().nullable().optional(),
+    codec: z.string().max(80).nullable().optional(),
+    actualSpeaker: z.string().max(120).nullable().optional(),
+    actualMode: z.string().max(120).nullable().optional(),
+    provider: z.string().max(80).nullable().optional(),
+    sizeBytes: z.number().int().nonnegative().nullable().optional(),
+  })
+  .passthrough();
+
+export type OutputMetadataPayload = z.infer<typeof outputMetadataSchema>;
+
 const webhookSchema = z.object({
   status: z.enum(['processing', 'completed', 'failed']),
   progressPercent: z.number().int().min(0).max(100).optional(),
   stepMessage: z.string().max(240).optional(),
   outputUrl: z.string().url().optional(),
   outputAssetId: z.string().uuid().optional(),
+  outputR2Key: z.string().min(1).max(512).optional(),
+  outputMetadata: outputMetadataSchema.optional(),
   errorMessage: z.string().max(500).optional(),
 });
+
+function isValidOwnedR2Key(r2Key: unknown, userId: string): r2Key is string {
+  if (typeof r2Key !== 'string') return false;
+  const trimmed = r2Key.trim();
+  if (!trimmed || !userId) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\')) return false;
+  const prefix = `users/${userId}/`;
+  return trimmed.startsWith(prefix) && trimmed.length > prefix.length;
+}
+
+function inferAssetFromJob(
+  jobType: string,
+  jobId: string,
+  r2Key: string,
+  inputPayload: Record<string, unknown>
+): { kind: 'audio' | 'video'; mimeType: string; originStudio: 'voice' | 'visual' | 'create'; name: string } {
+  const isVoice = jobType.startsWith('voice_');
+  const isVisual = jobType.startsWith('visual_');
+  const lower = r2Key.toLowerCase();
+  const kind: 'audio' | 'video' = isVoice ? 'audio' : 'video';
+  let mimeType = kind === 'audio' ? 'audio/wav' : 'video/mp4';
+  if (lower.endsWith('.mp3')) mimeType = 'audio/mpeg';
+  else if (lower.endsWith('.wav')) mimeType = 'audio/wav';
+  else if (lower.endsWith('.m4a')) mimeType = 'audio/mp4';
+  else if (lower.endsWith('.mov')) mimeType = 'video/quicktime';
+  else if (lower.endsWith('.webm')) mimeType = 'video/webm';
+  const originStudio: 'voice' | 'visual' | 'create' = isVoice
+    ? 'voice'
+    : isVisual
+      ? 'visual'
+      : 'create';
+  const rawTitle = typeof inputPayload.title === 'string' ? inputPayload.title.trim() : '';
+  const name = (rawTitle || `${jobType}-${jobId.slice(0, 8)}`).slice(0, 160);
+  return { kind, mimeType, originStudio, name };
+}
+
+function extractStoredJobOutput(row: Record<string, unknown>): {
+  outputAssetId: string | null;
+  outputR2Key: string | null;
+  outputMetadata: OutputMetadataPayload | null;
+} {
+  const payloadObj =
+    row.input_payload && typeof row.input_payload === 'object'
+      ? (row.input_payload as Record<string, unknown>)
+      : {};
+  const stored =
+    payloadObj._output && typeof payloadObj._output === 'object'
+      ? (payloadObj._output as Record<string, unknown>)
+      : {};
+  const rawAssetId = row.output_asset_id ?? stored.outputAssetId ?? null;
+  const outputAssetId = typeof rawAssetId === 'string' && rawAssetId.trim() ? rawAssetId.trim() : null;
+  const userId = typeof row.user_id === 'string' ? row.user_id : '';
+  const rawKey =
+    typeof stored.outputR2Key === 'string' && stored.outputR2Key.trim()
+      ? stored.outputR2Key.trim()
+      : extractOwnedR2KeyFromUrl(row.output_url as string | null | undefined, userId);
+  const outputMetadata =
+    stored.outputMetadata && typeof stored.outputMetadata === 'object'
+      ? (stored.outputMetadata as OutputMetadataPayload)
+      : null;
+  return { outputAssetId, outputR2Key: rawKey ?? null, outputMetadata };
+}
+
+function decorateJobRow(row: Record<string, unknown>): Record<string, unknown> {
+  const out = extractStoredJobOutput(row);
+  return {
+    ...row,
+    outputAssetId: out.outputAssetId,
+    outputR2Key: out.outputR2Key,
+    outputMetadata: out.outputMetadata,
+  };
+}
+
+/**
+ * Idempotently register/reuse ONE owned `assets` row for a completed job output keyed by `(user_id, r2_key)`.
+ */
+async function ensureJobOutputAsset(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  params: {
+    jobId: string;
+    userId: string;
+    projectId?: string | null;
+    jobType: string;
+    r2Key: string;
+    outputUrl?: string;
+    inputPayload: Record<string, unknown>;
+    outputMetadata?: OutputMetadataPayload;
+  }
+): Promise<string | null> {
+  const { data: existing } = await supabase
+    .from('assets')
+    .select('id')
+    .eq('user_id', params.userId)
+    .eq('r2_key', params.r2Key)
+    .maybeSingle();
+
+  if (existing?.id) {
+    return String(existing.id);
+  }
+
+  const info = inferAssetFromJob(params.jobType, params.jobId, params.r2Key, params.inputPayload);
+  const durationSeconds =
+    params.outputMetadata?.durationSec !== undefined && params.outputMetadata?.durationSec !== null
+      ? params.outputMetadata.durationSec
+      : null;
+  const sizeBytes =
+    params.outputMetadata?.sizeBytes !== undefined && params.outputMetadata?.sizeBytes !== null
+      ? params.outputMetadata.sizeBytes
+      : 0;
+
+  const { data: inserted, error: insertErr } = await supabase
+    .from('assets')
+    .insert({
+      user_id: params.userId,
+      project_id: params.projectId ?? null,
+      name: info.name,
+      kind: info.kind,
+      mime_type: info.mimeType,
+      r2_key: params.r2Key,
+      public_url: params.outputUrl ?? null,
+      size_bytes: sizeBytes,
+      duration_seconds: durationSeconds,
+      origin_studio: info.originStudio,
+    })
+    .select('id')
+    .single();
+
+  if (inserted?.id) {
+    return String(inserted.id);
+  }
+
+  if (insertErr && (insertErr.code === '23505' || /duplicate key/i.test(insertErr.message ?? ''))) {
+    const { data: raceExisting } = await supabase
+      .from('assets')
+      .select('id')
+      .eq('user_id', params.userId)
+      .eq('r2_key', params.r2Key)
+      .maybeSingle();
+    if (raceExisting?.id) {
+      return String(raceExisting.id);
+    }
+  }
+
+  return null;
+}
 
 const renameJobSchema = z.object({
   title: z.string().trim().min(1).max(120),
@@ -191,7 +357,7 @@ export async function jobRoutes(app: FastifyInstance) {
       supabase,
       (data ?? []) as Array<Record<string, unknown>>
     );
-    return { jobs: reconciled };
+    return { jobs: reconciled.map(decorateJobRow) };
   });
 
   // Poll a single job status
@@ -206,6 +372,9 @@ export async function jobRoutes(app: FastifyInstance) {
           status: 'completed',
           progressPercent: 100,
           stepMessage: 'Mock job complete',
+          outputAssetId: null,
+          outputR2Key: null,
+          outputMetadata: null,
         },
         mode: 'dev-fallback',
       };
@@ -224,7 +393,7 @@ export async function jobRoutes(app: FastifyInstance) {
     const [reconciled] = await reconcileStaleJobs(supabase, [
       data as Record<string, unknown>,
     ]);
-    return { job: reconciled };
+    return { job: decorateJobRow(reconciled) };
   });
 
   // Rename an owned creation / job record
@@ -377,7 +546,54 @@ export async function jobRoutes(app: FastifyInstance) {
 
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      return { acknowledged: true, jobId: id, mode: 'dev-fallback' };
+      return {
+        acknowledged: true,
+        jobId: id,
+        outputAssetId: parsed.data.outputAssetId ?? null,
+        outputR2Key: parsed.data.outputR2Key ?? null,
+        outputMetadata: parsed.data.outputMetadata ?? null,
+        mode: 'dev-fallback',
+      };
+    }
+
+    const trimmedOutputR2Key =
+      typeof parsed.data.outputR2Key === 'string' ? parsed.data.outputR2Key.trim() : undefined;
+
+    // Validate supplied outputR2Key against job owner BEFORE transitioning terminal state
+    if (trimmedOutputR2Key) {
+      if (trimmedOutputR2Key.includes('..') || trimmedOutputR2Key.includes('\\')) {
+        return reply.status(400).send({
+          error: 'Invalid output R2 key.',
+          code: 'INVALID_ASSET_KEY',
+        });
+      }
+      const { data: preJob } = await supabase
+        .from('jobs')
+        .select('id, user_id, status, output_asset_id, input_payload')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (preJob) {
+        if (!isValidOwnedR2Key(trimmedOutputR2Key, String(preJob.user_id))) {
+          return reply.status(403).send({
+            error: 'Output asset key does not belong to the job owner.',
+            code: 'FORBIDDEN_ASSET_KEY',
+          });
+        }
+        const preStatus = String(preJob.status ?? '');
+        if (preStatus !== 'queued' && preStatus !== 'processing') {
+          const existingOut = extractStoredJobOutput(preJob as Record<string, unknown>);
+          return {
+            acknowledged: true,
+            jobId: id,
+            ignored: 'terminal_or_missing',
+            deduplicated: true,
+            outputAssetId: existingOut.outputAssetId,
+            outputR2Key: existingOut.outputR2Key,
+            outputMetadata: existingOut.outputMetadata,
+          };
+        }
+      }
     }
 
     // Guard terminal states: only transition queued/processing jobs so duplicate or late callbacks never overwrite completed/failed jobs
@@ -395,7 +611,7 @@ export async function jobRoutes(app: FastifyInstance) {
       })
       .eq('id', id)
       .in('status', ['queued', 'processing'])
-      .select('user_id, token_cost, type, input_payload')
+      .select('user_id, project_id, token_cost, type, input_payload, output_asset_id, output_url')
       .maybeSingle();
 
     if (error) {
@@ -403,13 +619,77 @@ export async function jobRoutes(app: FastifyInstance) {
     }
 
     if (!jobRow) {
-      return { acknowledged: true, jobId: id, ignored: 'terminal_or_missing' };
+      // Duplicate or late callback: return existing finalized output info without inserting assets or double-settling
+      const { data: existingJob } = await supabase
+        .from('jobs')
+        .select('id, user_id, status, output_asset_id, output_url, input_payload')
+        .eq('id', id)
+        .maybeSingle();
+      const existingOut = existingJob
+        ? extractStoredJobOutput(existingJob as Record<string, unknown>)
+        : { outputAssetId: null, outputR2Key: null, outputMetadata: null };
+      return {
+        acknowledged: true,
+        jobId: id,
+        ignored: 'terminal_or_missing',
+        deduplicated: Boolean(existingJob),
+        outputAssetId: existingOut.outputAssetId,
+        outputR2Key: existingOut.outputR2Key,
+        outputMetadata: existingOut.outputMetadata,
+      };
+    }
+
+    const payloadObj =
+      jobRow.input_payload && typeof jobRow.input_payload === 'object'
+        ? (jobRow.input_payload as Record<string, unknown>)
+        : {};
+    let resolvedOutputAssetId: string | null =
+      parsed.data.outputAssetId ?? (jobRow.output_asset_id ? String(jobRow.output_asset_id) : null);
+    let resolvedOutputR2Key: string | null = trimmedOutputR2Key ?? null;
+    const resolvedOutputMetadata: OutputMetadataPayload | null = parsed.data.outputMetadata ?? null;
+
+    if (parsed.data.status === 'completed') {
+      if (resolvedOutputR2Key && isValidOwnedR2Key(resolvedOutputR2Key, jobRow.user_id)) {
+        const assetId = await ensureJobOutputAsset(supabase, {
+          jobId: id,
+          userId: jobRow.user_id,
+          projectId: (jobRow as { project_id?: string | null }).project_id ?? null,
+          jobType: jobRow.type,
+          r2Key: resolvedOutputR2Key,
+          outputUrl: parsed.data.outputUrl,
+          inputPayload: payloadObj,
+          outputMetadata: resolvedOutputMetadata ?? undefined,
+        });
+        if (assetId) resolvedOutputAssetId = assetId;
+      } else {
+        resolvedOutputR2Key =
+          extractOwnedR2KeyFromUrl(parsed.data.outputUrl, jobRow.user_id) ?? null;
+      }
+
+      if (resolvedOutputAssetId || resolvedOutputR2Key || resolvedOutputMetadata) {
+        const nextPayload = {
+          ...payloadObj,
+          _output: {
+            outputAssetId: resolvedOutputAssetId,
+            outputR2Key: resolvedOutputR2Key,
+            outputMetadata: resolvedOutputMetadata,
+          },
+        };
+        await supabase
+          .from('jobs')
+          .update({
+            ...(resolvedOutputAssetId ? { output_asset_id: resolvedOutputAssetId } : {}),
+            input_payload: nextPayload,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .eq('user_id', jobRow.user_id);
+      }
     }
 
     // Persist acoustic pitch/clarity summary onto the cloned voice profile on completion,
     // or remove newly created orphaned voice rows if cloning failed before completion.
     if (jobRow && jobRow.type === 'voice_clone') {
-      const payloadObj = (jobRow.input_payload ?? {}) as Record<string, unknown>;
       const voiceProfileId =
         typeof payloadObj.voiceProfileId === 'string' ? payloadObj.voiceProfileId : null;
 
@@ -451,6 +731,12 @@ export async function jobRoutes(app: FastifyInstance) {
       }
     }
 
-    return { acknowledged: true, jobId: id };
+    return {
+      acknowledged: true,
+      jobId: id,
+      outputAssetId: resolvedOutputAssetId,
+      outputR2Key: resolvedOutputR2Key,
+      outputMetadata: resolvedOutputMetadata,
+    };
   });
 }

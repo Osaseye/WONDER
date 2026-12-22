@@ -3,7 +3,7 @@ export interface SavingVisualJob {
   jobId?: string;
   title: string;
   scope: 'face' | 'body';
-  resolution: '1080p' | '4K';
+  resolution: '720p' | '1080p' | '4K';
   progressPercent: number;
   stepMessage: string;
   startedAt: number;

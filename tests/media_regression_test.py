@@ -267,7 +267,10 @@ def run_suite() -> int:
         create_ns["_resolve_media_to_path"] = lambda key, url, dest: d / Path(key).name if key else None
         out_counter = {"n": 0}
 
-        def fake_upload(local_path: Path, *_: Any) -> str:
+        def fake_upload(local_path: Path, *_: Any, **kwargs: Any) -> str:
+            key_override = kwargs.get("key_override")
+            if key_override is not None:
+                assert str(key_override).startswith("users/"), f"Unexpected key_override: {key_override}"
             out_counter["n"] += 1
             target = d / f"out_{out_counter['n']}.mp4"
             shutil.copyfile(local_path, target)

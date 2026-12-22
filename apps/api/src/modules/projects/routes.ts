@@ -177,6 +177,42 @@ const mouthSyncPayloadSchema = z
   })
   .passthrough();
 
+const audioRoleSchema = z.enum(['dialogue', 'background', 'original', 'sfx']);
+
+const freezeSpecSchema = z
+  .object({
+    sourceAssetId: z.string().nullable().optional(),
+    sourceAssetRevision: z.union([z.number().int().nonnegative(), z.string()]).nullable().optional(),
+    sourceFrame: z.number().int().nonnegative().optional(),
+    sourceTimeSec: z.number().nonnegative().optional(),
+    holdFrames: z.number().int().nonnegative().optional(),
+    holdDurationSec: z.number().nonnegative().optional(),
+  })
+  .passthrough();
+
+const shotDialogueBindingSchema = z
+  .object({
+    videoClipId: z.string(),
+    selectedAudioClipId: z.string().nullable().optional(),
+    relativeOffsetSec: z.number().optional(),
+    sourceRangeStartSec: z.number().nonnegative().optional(),
+    sourceRangeEndSec: z.number().nonnegative().optional(),
+    language: z.string().max(32).optional(),
+    originalSoundPolicy: z.enum(['replace', 'keep', 'mute']).optional(),
+  })
+  .passthrough();
+
+const derivedResultRefSchema = z
+  .object({
+    id: z.string().optional(),
+    sourceClipIds: z.array(z.string()).default([]),
+    sourceRevisions: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
+    settingsRevision: z.union([z.number(), z.string()]).optional(),
+    status: z.enum(['pending', 'processing', 'completed', 'failed', 'stale']).optional(),
+    generatedAssetId: z.string().nullable().optional(),
+  })
+  .passthrough();
+
 const videoSegmentSchema = z
   .object({
     segmentId: z.string().default(() => crypto.randomUUID()),
@@ -185,13 +221,27 @@ const videoSegmentSchema = z
     sourceUrl: z.string().nullable().optional(),
     r2Key: z.string().nullable().optional(),
     assetId: z.string().nullable().optional(),
+    assetRevision: z.union([z.number().int().nonnegative(), z.string()]).nullable().optional(),
     sourceDurationSec: z.number().nonnegative().optional(),
     trimIn: z.number().nonnegative().default(0),
     trimOut: z.number().positive().default(5),
     timelineStartSec: z.number().nonnegative().default(0),
     playbackRate: z.number().positive().max(4).optional(),
+    transitionIn: z.string().max(64).nullable().optional(),
+    transitionDurationSec: z.number().nonnegative().max(10).optional(),
     layoutMode: z.enum(['cutaway', 'pip']).optional(),
+    panY: z.number().min(-200).max(200).optional(),
+    zoom: z.number().positive().max(10).optional(),
+    colorLook: z.string().max(64).nullable().optional(),
+    fadeInSec: z.number().nonnegative().max(60).optional(),
+    fadeOutSec: z.number().nonnegative().max(60).optional(),
+    volume: z.number().min(0).max(200).optional(),
+    muted: z.boolean().optional(),
+    embedAudioMuted: z.boolean().optional(),
+    linkedAudioSegId: z.string().nullable().optional(),
+    linkGroupId: z.string().nullable().optional(),
     isFreezeFrame: z.boolean().optional(),
+    freezeSpec: freezeSpecSchema.nullable().optional(),
   })
   .passthrough();
 
@@ -203,6 +253,7 @@ const audioSegmentSchema = z
     sourceUrl: z.string().nullable().optional(),
     r2Key: z.string().nullable().optional(),
     assetId: z.string().nullable().optional(),
+    assetRevision: z.union([z.number().int().nonnegative(), z.string()]).nullable().optional(),
     sourceDurationSec: z.number().nonnegative().optional(),
     trimIn: z.number().nonnegative().default(0),
     trimOut: z.number().positive().default(5),
@@ -211,15 +262,22 @@ const audioSegmentSchema = z
     volume: z.number().min(0).max(200).default(1),
     muted: z.boolean().optional(),
     duckUnderA1: z.boolean().optional(),
+    fadeInSec: z.number().nonnegative().max(60).optional(),
+    fadeOutSec: z.number().nonnegative().max(60).optional(),
+    linkedAudioSegId: z.string().nullable().optional(),
+    linkGroupId: z.string().nullable().optional(),
+    audioRole: audioRoleSchema.optional(),
   })
   .passthrough();
 
-const captionCueSchema = z.object({
-  id: z.string().default(() => `cap-${crypto.randomUUID().slice(0, 6)}`),
-  startSec: z.number().nonnegative(),
-  endSec: z.number().nonnegative(),
-  text: z.string(),
-});
+const captionCueSchema = z
+  .object({
+    id: z.string().default(() => `cap-${crypto.randomUUID().slice(0, 6)}`),
+    startSec: z.number().nonnegative(),
+    endSec: z.number().nonnegative(),
+    text: z.string(),
+  })
+  .passthrough();
 
 const pipPlacementSchema = z.object({
   corner: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']).default('top-right'),
@@ -228,6 +286,8 @@ const pipPlacementSchema = z.object({
 
 const exportPayloadSchema = z
   .object({
+    schemaVersion: z.number().int().min(1).max(2).default(1),
+    projectFps: z.number().positive().max(120).optional(),
     aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
     resolution: z.enum(['1080p', '4K']).default('1080p'),
     v2LayoutMode: z.enum(['cutaway', 'pip']).default('cutaway'),
@@ -235,12 +295,15 @@ const exportPayloadSchema = z
     canvasFitMode: z.enum(['fit', 'fill', 'blur']).default('fit'),
     captionStyle: z.enum(['pill', 'outline', 'minimal']).default('pill'),
     captionPosY: z.number().min(10).max(95).default(84),
+    captionPosition: z.union([z.string(), z.number()]).optional(),
     v1Segments: z.array(videoSegmentSchema).default([]),
     v2Segments: z.array(videoSegmentSchema).default([]),
     a1Segments: z.array(audioSegmentSchema).default([]),
     a2Segments: z.array(audioSegmentSchema).default([]),
     burnCaptions: z.boolean().default(false),
     captions: z.array(captionCueSchema).default([]),
+    shotDialogue: z.array(shotDialogueBindingSchema).optional(),
+    derivedResults: z.array(derivedResultRefSchema).optional(),
     muteV1Audio: z.boolean().optional(),
     v1MasterVolume: z.number().min(0).max(2).optional(),
     /** @deprecated Legacy read-only fallback accepted only when `v1MasterVolume` is absent. */
@@ -962,12 +1025,14 @@ export async function projectRoutes(app: FastifyInstance) {
       const sourceUrl = urlCheck.ok ? urlCheck.url : undefined;
       const {
         thumbnails: _omitThumbs,
+        waveformPeaks: _omitPeaks,
         assetId: _omitAssetId,
         r2Key: _omitR2Key,
         sourceUrl: _omitSourceUrl,
         ...rest
       } = seg as Record<string, unknown>;
       void _omitThumbs;
+      void _omitPeaks;
       void _omitAssetId;
       void _omitR2Key;
       void _omitSourceUrl;
@@ -985,12 +1050,14 @@ export async function projectRoutes(app: FastifyInstance) {
       const urlCheck = validateOwnedMediaUrl(seg.sourceUrl, user.id);
       const sourceUrl = urlCheck.ok ? urlCheck.url : undefined;
       const {
+        thumbnails: _omitThumbs,
         waveformPeaks: _omitPeaks,
         assetId: _omitAssetId,
         r2Key: _omitR2Key,
         sourceUrl: _omitSourceUrl,
         ...rest
       } = seg as Record<string, unknown>;
+      void _omitThumbs;
       void _omitPeaks;
       void _omitAssetId;
       void _omitR2Key;
@@ -1032,6 +1099,8 @@ export async function projectRoutes(app: FastifyInstance) {
       data.muteV1Audio === true || (hasV1VolumeInput && resolvedV1MasterVolume === 0);
 
     const exportSnapshot = {
+      schemaVersion: data.schemaVersion,
+      ...(data.projectFps !== undefined ? { projectFps: data.projectFps } : {}),
       aspectRatio: data.aspectRatio,
       resolution: data.resolution,
       v2LayoutMode: data.v2LayoutMode,
@@ -1039,12 +1108,15 @@ export async function projectRoutes(app: FastifyInstance) {
       canvasFitMode: data.canvasFitMode,
       captionStyle: data.captionStyle,
       captionPosY: data.captionPosY,
+      ...(data.captionPosition !== undefined ? { captionPosition: data.captionPosition } : {}),
       v1Segments,
       v2Segments,
       a1Segments,
       a2Segments,
       burnCaptions: data.burnCaptions,
       captions: data.captions,
+      ...(data.shotDialogue !== undefined ? { shotDialogue: data.shotDialogue } : {}),
+      ...(data.derivedResults !== undefined ? { derivedResults: data.derivedResults } : {}),
       ...(hasV1VolumeInput
         ? {
             muteV1Audio: resolvedMuteV1Audio,

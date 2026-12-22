@@ -6,13 +6,13 @@ import { createAndDispatchJob } from '../jobs/service.js';
 import { enforceRateLimit } from '../../config/limits.js';
 
 const MAX_NATIVE_VISUAL_RESOLUTION = '720p';
-const VERIFIED_VISUAL_RESOLUTIONS: readonly string[] = [];
+const VERIFIED_VISUAL_RESOLUTIONS: readonly string[] = ['720p'];
 
 const visualGenerateSchema = z.object({
   scope: z.enum(['face', 'body']).default('face'),
   sourceAssetIds: z.array(z.string().uuid()).min(1).max(4),
   drivingVideoAssetId: z.string().uuid(),
-  resolution: z.enum(['720p', '1080p', '4K']).default('1080p'),
+  resolution: z.enum(['720p', '1080p', '4K']).default('720p'),
   projectId: z.string().uuid().optional(),
 });
 

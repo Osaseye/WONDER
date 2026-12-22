@@ -16,7 +16,7 @@ export interface VisualJobRequest {
   motionOrExpressionTransfer: number; // 0..100
   lipSyncLock: boolean;
   temporalConsistency: boolean;
-  resolution: '1080p' | '4K';
+  resolution: '720p' | '1080p' | '4K';
 }
 
 export interface VisualJobResult {
@@ -24,7 +24,7 @@ export interface VisualJobResult {
   status: EngineJobStatus;
   scope: VisualTransferScope;
   outputFileName: string;
-  resolution: '1080p' | '4K';
+  resolution: '720p' | '1080p' | '4K';
   createdAt: string;
 }
 

@@ -1,18 +1,22 @@
-import type {
-  AspectMode,
-  AudioSegmentSpec,
-  CanvasFitMode,
-  CaptionCue,
-  CaptionStylePreset,
-  PipPlacement,
-  V2LayoutMode,
-  VideoSegmentSpec,
-} from '@/lib/createTimelineTypes';
-import { wonderApi } from '@/services/api';
-import { getActiveAccountScope, getScopedStorageKey } from '@/lib/accountStorage';
+import {
+  resolveV1MasterVolume,
+  type AspectMode,
+  type AudioSegmentSpec,
+  type CanvasFitMode,
+  type CaptionCue,
+  type CaptionStylePreset,
+  type DerivedResultRef,
+  type PipPlacement,
+  type ShotDialogueBinding,
+  type V2LayoutMode,
+  type VideoSegmentSpec,
+} from './createTimelineTypes';
+import { getActiveAccountScope, getScopedStorageKey } from './accountStorage';
 
 export interface StudioProjectDraft {
   id: string;
+  draftVersion?: 1 | 2;
+  projectFps?: number;
   cloudProjectId?: string | null;
   title: string;
   updatedAt: string;
@@ -35,9 +39,136 @@ export interface StudioProjectDraft {
   a2MasterVolume: number;
   autoDuckA2: boolean;
   mouthSynced: boolean;
+  shotDialogue?: ShotDialogueBinding[];
+  derivedResults?: DerivedResultRef[];
+  consumedHandoffIds?: string[];
   durationSec: number;
   clipCount: number;
   thumbnailUrl?: string | null;
+}
+
+const DEFAULT_PIP_PLACEMENT: PipPlacement = { corner: 'bottom-right', scalePct: 30 };
+
+/**
+ * Pure non-destructive loader for legacy v1 and versioned v2 Create Studio drafts.
+ * - Never mutates the raw input object or rewrites storage on read.
+ * - Preserves mix settings (including explicit `v1MasterVolume: 0`, reading legacy `v1Volume` only if absent).
+ * - Never infers a specific speaker from an ambiguous lane or a per-shot sync binding from legacy `mouthSynced`.
+ */
+export function normalizeDraftForLoad(
+  raw: unknown,
+  cloudMeta?: { id?: string; cloudProjectId?: string | null; title?: string; updatedAt?: string }
+): StudioProjectDraft | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const rawId = typeof r.id === 'string' && r.id.trim() ? r.id : cloudMeta?.id;
+  if (!rawId) return null;
+
+  const hasVolumeInput =
+    r.v1MasterVolume !== undefined ||
+    r.v1Volume !== undefined ||
+    r.v1Muted !== undefined ||
+    r.muteV1Audio !== undefined;
+  const v1MasterVolume = hasVolumeInput
+    ? resolveV1MasterVolume({
+        v1MasterVolume: r.v1MasterVolume,
+        v1Volume: r.v1Volume,
+        muteV1Audio: r.muteV1Audio,
+      })
+    : 0.85;
+
+  const rawPip = r.pipPlacement && typeof r.pipPlacement === 'object'
+    ? (r.pipPlacement as Partial<PipPlacement>)
+    : null;
+  const pipPlacement: PipPlacement = rawPip
+    ? {
+        corner:
+          rawPip.corner === 'top-left' ||
+          rawPip.corner === 'top-right' ||
+          rawPip.corner === 'bottom-left' ||
+          rawPip.corner === 'bottom-right'
+            ? rawPip.corner
+            : DEFAULT_PIP_PLACEMENT.corner,
+        scalePct:
+          typeof rawPip.scalePct === 'number' && Number.isFinite(rawPip.scalePct)
+            ? rawPip.scalePct
+            : DEFAULT_PIP_PLACEMENT.scalePct,
+        ...(typeof rawPip.xPct === 'number' ? { xPct: rawPip.xPct } : {}),
+        ...(typeof rawPip.yPct === 'number' ? { yPct: rawPip.yPct } : {}),
+      }
+    : { ...DEFAULT_PIP_PLACEMENT };
+
+  const copySegList = <T>(val: unknown): T[] =>
+    Array.isArray(val) ? val.map((item) => ({ ...(item as T) })) : [];
+
+  const draftVersion: 1 | 2 = r.draftVersion === 2 ? 2 : 1;
+  const projectFps =
+    typeof r.projectFps === 'number' && Number.isFinite(r.projectFps) && r.projectFps > 0
+      ? r.projectFps
+      : 30;
+
+  return {
+    id: rawId,
+    draftVersion,
+    projectFps,
+    cloudProjectId:
+      cloudMeta?.cloudProjectId !== undefined
+        ? cloudMeta.cloudProjectId
+        : typeof r.cloudProjectId === 'string'
+          ? r.cloudProjectId
+          : null,
+    title:
+      (typeof cloudMeta?.title === 'string' && cloudMeta.title.trim()) ||
+      (typeof r.title === 'string' && r.title.trim()) ||
+      'Untitled Project',
+    updatedAt:
+      (typeof cloudMeta?.updatedAt === 'string' && cloudMeta.updatedAt) ||
+      (typeof r.updatedAt === 'string' && r.updatedAt) ||
+      new Date(0).toISOString(),
+    aspect: r.aspect === '9:16' || r.aspect === '1:1' || r.aspect === '16:9' ? r.aspect : '16:9',
+    resolution: r.resolution === '4K' ? '4K' : '1080p',
+    canvasFitMode:
+      r.canvasFitMode === 'fill' || r.canvasFitMode === 'blur' ? r.canvasFitMode : 'fit',
+    v2LayoutMode: r.v2LayoutMode === 'pip' ? 'pip' : 'cutaway',
+    pipPlacement,
+    v1Segments: copySegList<VideoSegmentSpec>(r.v1Segments),
+    v2Segments: copySegList<VideoSegmentSpec>(r.v2Segments),
+    a1Segments: copySegList<AudioSegmentSpec>(r.a1Segments),
+    a2Segments: copySegList<AudioSegmentSpec>(r.a2Segments),
+    captions: copySegList<CaptionCue>(r.captions),
+    burnCaptions: Boolean(r.burnCaptions),
+    captionStyle:
+      r.captionStyle === 'outline' || r.captionStyle === 'minimal' ? r.captionStyle : 'pill',
+    captionPosY:
+      typeof r.captionPosY === 'number' && Number.isFinite(r.captionPosY) ? r.captionPosY : 84,
+    v1Muted: Boolean(r.v1Muted ?? r.muteV1Audio),
+    v1MasterVolume,
+    a1MasterVolume:
+      typeof r.a1MasterVolume === 'number' && Number.isFinite(r.a1MasterVolume)
+        ? r.a1MasterVolume
+        : 1,
+    a2MasterVolume:
+      typeof r.a2MasterVolume === 'number' && Number.isFinite(r.a2MasterVolume)
+        ? r.a2MasterVolume
+        : 0.6,
+    autoDuckA2: r.autoDuckA2 !== false,
+    mouthSynced: Boolean(r.mouthSynced),
+    // Never infer per-shot dialogue bindings from legacy `mouthSynced` boolean or ambiguous lanes
+    shotDialogue: Array.isArray(r.shotDialogue)
+      ? r.shotDialogue.map((b) => ({ ...(b as ShotDialogueBinding) }))
+      : [],
+    derivedResults: Array.isArray(r.derivedResults)
+      ? r.derivedResults.map((d) => ({ ...(d as DerivedResultRef) }))
+      : [],
+    consumedHandoffIds: Array.isArray(r.consumedHandoffIds)
+      ? r.consumedHandoffIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    durationSec:
+      typeof r.durationSec === 'number' && Number.isFinite(r.durationSec) ? r.durationSec : 0,
+    clipCount:
+      typeof r.clipCount === 'number' && Number.isFinite(r.clipCount) ? r.clipCount : 0,
+    thumbnailUrl: typeof r.thumbnailUrl === 'string' ? r.thumbnailUrl : null,
+  };
 }
 
 const STORAGE_KEY_BASE = 'wonder_create_drafts_v2';
@@ -79,8 +210,9 @@ export function loadCreateDrafts(): StudioProjectDraft[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return (parsed as StudioProjectDraft[])
-      .filter((d) => d && typeof d.id === 'string' && typeof d.title === 'string')
+    return parsed
+      .map((item) => normalizeDraftForLoad(item))
+      .filter((d): d is StudioProjectDraft => Boolean(d))
       .sort((a, b) => Date.parse(b.updatedAt || '0') - Date.parse(a.updatedAt || '0'));
   } catch {
     return [];
@@ -108,19 +240,7 @@ function persistDrafts(drafts: StudioProjectDraft[]): void {
 }
 
 export function saveCreateDraft(draft: StudioProjectDraft): StudioProjectDraft[] {
-  const sanitized: StudioProjectDraft = {
-    ...draft,
-    title: draft.title.trim() || 'Untitled Project',
-    updatedAt: new Date().toISOString(),
-    v1Segments: draft.v1Segments.map(sanitizeVideoForStorage),
-    v2Segments: draft.v2Segments.map(sanitizeVideoForStorage),
-    a1Segments: draft.a1Segments.map(sanitizeSegmentForStorage),
-    a2Segments: draft.a2Segments.map(sanitizeSegmentForStorage),
-    thumbnailUrl:
-      draft.thumbnailUrl && !draft.thumbnailUrl.startsWith('blob:')
-        ? draft.thumbnailUrl
-        : null,
-  };
+  const sanitized = buildSanitizedDraft(draft);
   const existing = loadCreateDrafts().filter((d) => d.id !== sanitized.id);
   const next = [sanitized, ...existing];
   persistDrafts(next);
@@ -146,6 +266,11 @@ export function deleteCreateDraft(draftId: string): StudioProjectDraft[] {
 function buildSanitizedDraft(draft: StudioProjectDraft): StudioProjectDraft {
   return {
     ...draft,
+    draftVersion: 2,
+    projectFps:
+      typeof draft.projectFps === 'number' && Number.isFinite(draft.projectFps) && draft.projectFps > 0
+        ? draft.projectFps
+        : 30,
     title: draft.title.trim() || 'Untitled Project',
     updatedAt: new Date().toISOString(),
     v1Segments: draft.v1Segments.map(sanitizeVideoForStorage),
@@ -168,20 +293,22 @@ export async function syncDraftsFromCloud(): Promise<StudioProjectDraft[]> {
   // Never sync cloud projects into a guest session
   if (getActiveAccountScope() === 'guest') return local;
   try {
+    const { wonderApi } = await import('@/services/api');
     const res = await wonderApi.listProjects();
     const remoteDrafts: StudioProjectDraft[] = [];
 
     for (const proj of res.projects ?? []) {
-      const tl = proj.timeline as { createDraftV1?: StudioProjectDraft } | null | undefined;
+      const tl = proj.timeline as { createDraftV1?: unknown } | null | undefined;
       if (tl && tl.createDraftV1 && typeof tl.createDraftV1 === 'object') {
-        const d = tl.createDraftV1;
-        remoteDrafts.push({
-          ...d,
-          id: d.id || `cloud-${proj.id}`,
+        const normalized = normalizeDraftForLoad(tl.createDraftV1, {
+          id: `cloud-${proj.id}`,
           cloudProjectId: proj.id,
-          title: proj.title || d.title || 'Untitled Project',
-          updatedAt: proj.updated_at || d.updatedAt || new Date().toISOString(),
+          title: proj.title || undefined,
+          updatedAt: proj.updated_at || undefined,
         });
+        if (normalized) {
+          remoteDrafts.push(normalized);
+        }
       }
     }
 
@@ -215,6 +342,7 @@ export async function saveCreateDraftCloud(
   let nextLocal = saveCreateDraft(sanitized);
 
   try {
+    const { wonderApi } = await import('@/services/api');
     let cloudId = sanitized.cloudProjectId ?? null;
     if (cloudId) {
       await wonderApi.updateProject(cloudId, {
@@ -252,6 +380,7 @@ export async function renameCreateDraftCloud(
 
   if (target?.cloudProjectId) {
     try {
+      const { wonderApi } = await import('@/services/api');
       const updated = next.find((d) => d.id === draftId);
       await wonderApi.updateProject(target.cloudProjectId, {
         title: cleanTitle,
@@ -269,6 +398,7 @@ export async function deleteCreateDraftCloud(draftId: string): Promise<StudioPro
   const next = deleteCreateDraft(draftId);
   if (target?.cloudProjectId) {
     try {
+      const { wonderApi } = await import('@/services/api');
       await wonderApi.deleteProject(target.cloudProjectId);
     } catch {
       // Ignore network failure on remote delete

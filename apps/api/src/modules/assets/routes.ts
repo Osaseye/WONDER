@@ -26,13 +26,43 @@ const uploadUrlSchema = z.object({
   projectId: z.string().uuid().optional(),
 });
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidOwnedR2Key(r2Key: unknown, userId: string): r2Key is string {
+  if (typeof r2Key !== 'string') return false;
+  const trimmed = r2Key.trim();
+  if (!trimmed || !userId) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\')) return false;
+  const prefix = `users/${userId}/`;
+  return trimmed.startsWith(prefix) && trimmed.length > prefix.length;
+}
+
+const assetMetadataSchema = z
+  .object({
+    durationSec: z.number().nonnegative().nullable().optional(),
+    width: z.number().int().positive().nullable().optional(),
+    height: z.number().int().positive().nullable().optional(),
+    fps: z.number().positive().nullable().optional(),
+    sampleRate: z.number().int().positive().nullable().optional(),
+    hasAudio: z.boolean().nullable().optional(),
+    hasVideo: z.boolean().nullable().optional(),
+    codec: z.string().max(80).nullable().optional(),
+    actualSpeaker: z.string().max(120).nullable().optional(),
+    actualMode: z.string().max(120).nullable().optional(),
+    provider: z.string().max(80).nullable().optional(),
+  })
+  .passthrough();
+
 const confirmAssetSchema = z.object({
   r2Key: z.string().min(1),
   name: z.string().min(1).max(160),
   kind: z.enum(['audio', 'video', 'image']),
   mimeType: z.string().min(3).max(120),
   sizeBytes: z.number().int().nonnegative().default(0),
-  durationSeconds: z.number().nonnegative().optional(),
+  durationSeconds: z.number().nonnegative().nullable().optional(),
+  durationSec: z.number().nonnegative().nullable().optional(),
+  outputMetadata: assetMetadataSchema.optional(),
   originStudio: z.enum(['overview', 'voice', 'visual', 'create']).default('create'),
   projectId: z.string().uuid().optional(),
   publicUrl: z.string().url().nullable().optional(),
@@ -111,13 +141,22 @@ export async function assetRoutes(app: FastifyInstance) {
     }
 
     const user = request.authUser!;
-    const expectedPrefix = `users/${user.id}/`;
-    if (!parsed.data.r2Key.startsWith(expectedPrefix)) {
+    if (!isValidOwnedR2Key(parsed.data.r2Key, user.id)) {
       return reply.status(403).send({
         error: 'Asset key does not belong to the authenticated account.',
         code: 'FORBIDDEN_ASSET_KEY',
       });
     }
+
+    const measuredDurationSec =
+      parsed.data.durationSeconds ??
+      parsed.data.durationSec ??
+      parsed.data.outputMetadata?.durationSec ??
+      null;
+    const responseMetadata = {
+      ...(parsed.data.outputMetadata ?? {}),
+      durationSec: measuredDurationSec,
+    };
 
     let verifiedSizeBytes = parsed.data.sizeBytes;
     if (isR2Configured) {
@@ -147,11 +186,36 @@ export async function assetRoutes(app: FastifyInstance) {
           id: crypto.randomUUID(),
           userId: user.id,
           ...parsed.data,
+          durationSeconds: measuredDurationSec,
           sizeBytes: verifiedSizeBytes,
+          metadata: responseMetadata,
           createdAt: new Date().toISOString(),
         },
+        metadata: responseMetadata,
         mode: 'dev-fallback',
       };
+    }
+
+    // Idempotent confirm: return existing owned row if r2_key was already registered
+    const { data: existingAsset } = await supabase
+      .from('assets')
+      .select('*')
+      .eq('user_id', user.id)
+      .eq('r2_key', parsed.data.r2Key)
+      .maybeSingle();
+
+    if (existingAsset) {
+      return reply.status(200).send({
+        asset: existingAsset,
+        metadata: {
+          ...responseMetadata,
+          durationSec:
+            existingAsset.duration_seconds != null
+              ? Number(existingAsset.duration_seconds)
+              : measuredDurationSec,
+        },
+        deduplicated: true,
+      });
     }
 
     const { data, error } = await supabase
@@ -165,17 +229,33 @@ export async function assetRoutes(app: FastifyInstance) {
         r2_key: parsed.data.r2Key,
         public_url: parsed.data.publicUrl ?? null,
         size_bytes: verifiedSizeBytes,
-        duration_seconds: parsed.data.durationSeconds ?? null,
+        duration_seconds: measuredDurationSec,
         origin_studio: parsed.data.originStudio,
       })
       .select()
       .single();
 
     if (error) {
+      // Handle concurrent duplicate insert gracefully
+      if (error.code === '23505' || /duplicate key/i.test(error.message ?? '')) {
+        const { data: raceAsset } = await supabase
+          .from('assets')
+          .select('*')
+          .eq('user_id', user.id)
+          .eq('r2_key', parsed.data.r2Key)
+          .maybeSingle();
+        if (raceAsset) {
+          return reply.status(200).send({
+            asset: raceAsset,
+            metadata: responseMetadata,
+            deduplicated: true,
+          });
+        }
+      }
       return reply.status(500).send({ error: 'Failed to save asset', details: error.message });
     }
 
-    return reply.status(201).send({ asset: data });
+    return reply.status(201).send({ asset: data, metadata: responseMetadata });
   });
 
   // 3. List user's assets (optionally filtered by kind or studio)
@@ -229,6 +309,73 @@ export async function assetRoutes(app: FastifyInstance) {
 
     const downloadUrl = await createPresignedDownloadUrl(data.r2_key, 3600);
     return { downloadUrl, name: data.name, mimeType: data.mime_type, expiresInSeconds: 3600 };
+  });
+
+  // 4b. Refresh a playback URL from durable assetId (prevents expired URLs from orphaning assets)
+  app.get('/:id/playback-url', { preHandler: [requireAuth] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID_REGEX.test(id)) {
+      return reply.status(400).send({ error: 'Invalid asset ID', code: 'INVALID_ASSET_ID' });
+    }
+
+    const user = request.authUser!;
+    const supabase = getSupabaseAdmin();
+    if (!supabase || !isR2Configured) {
+      return reply.status(503).send({
+        error: 'Media playback refresh service unavailable',
+        code: 'PLAYBACK_REFRESH_UNAVAILABLE',
+      });
+    }
+
+    const { data, error } = await supabase
+      .from('assets')
+      .select('id, user_id, r2_key, name, mime_type, kind, size_bytes, duration_seconds')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error || !data) {
+      return reply.status(404).send({ error: 'Asset not found', code: 'ASSET_NOT_FOUND' });
+    }
+
+    if (data.user_id !== user.id) {
+      return reply.status(403).send({
+        error: 'Asset does not belong to your account.',
+        code: 'FORBIDDEN_ASSET',
+      });
+    }
+
+    const r2Key = typeof data.r2_key === 'string' ? data.r2_key.trim() : '';
+    if (!isValidOwnedR2Key(r2Key, user.id)) {
+      return reply.status(403).send({
+        error: 'Asset key does not belong to your account.',
+        code: 'FORBIDDEN_ASSET_KEY',
+      });
+    }
+
+    const expiresIn = 3600;
+    const freshUrl = await createPresignedDownloadUrl(r2Key, expiresIn);
+    const durationSec =
+      data.duration_seconds !== null && data.duration_seconds !== undefined
+        ? Number(data.duration_seconds)
+        : null;
+
+    return {
+      assetId: data.id,
+      r2Key,
+      downloadUrl: freshUrl,
+      playbackUrl: freshUrl,
+      expiresIn,
+      expiresInSeconds: expiresIn,
+      name: data.name,
+      mimeType: data.mime_type,
+      kind: data.kind,
+      metadata: {
+        durationSec: Number.isFinite(durationSec) ? durationSec : null,
+        sizeBytes: Number(data.size_bytes ?? 0),
+        mimeType: data.mime_type,
+        kind: data.kind,
+      },
+    };
   });
 
   // 5. Storage quota & usage summary

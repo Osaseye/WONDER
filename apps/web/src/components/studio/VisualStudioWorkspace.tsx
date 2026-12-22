@@ -18,7 +18,6 @@ import {
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioModalSheet } from '@/components/common/StudioOverlay';
-import { loadStudioPreferences } from '@/lib/studioSettings';
 import { downloadMediaFile, sanitizeDownloadFilename } from '@/lib/downloadMedia';
 import { formatHumanMediaName } from '@/lib/mediaLabels';
 import {
@@ -28,13 +27,14 @@ import {
 import type { VisualRender } from '@/data/studioVoices';
 import { getVisualTokenCost } from '@/data/billingConfig';
 import { uploadFileToR2, wonderApi } from '@/services/api';
+import type { MediaOutputMetadata, OpenInCreateHandoff } from '@/lib/createTimelineTypes';
 import { useJobRealtime } from '@/hooks/useJobRealtime';
 import visualSourceFace from '@/assets/studio/visual-source-face.jpg';
 import visualDrivingFace from '@/assets/studio/visual-driving-face.jpg';
 import visualSourceBody from '@/assets/studio/visual-source-body.jpg';
 import visualDrivingBody from '@/assets/studio/visual-driving-body.jpg';
 
-const VERIFIED_VISUAL_RESOLUTIONS: ReadonlyArray<'1080p' | '4K'> = [];
+const VERIFIED_VISUAL_RESOLUTIONS: ReadonlyArray<'720p' | '1080p' | '4K'> = ['720p'];
 
 interface AngleSlotSpec {
   id: string;
@@ -56,7 +56,7 @@ const BODY_ANGLE_SLOTS: AngleSlotSpec[] = [
 
 export interface BackgroundVisualRequest {
   scope: VisualTransferScope;
-  resolution: '1080p' | '4K';
+  resolution: '720p' | '1080p' | '4K';
   cost: number;
   title: string;
   drivingDurationSec: number;
@@ -77,10 +77,34 @@ export interface BackgroundVisualRequest {
   temporalConsistency: boolean;
 }
 
+function readOutputMeta(raw: unknown): MediaOutputMetadata | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawDur = obj.durationSec ?? obj.duration_sec;
+  const durationSec =
+    typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0
+      ? Math.round(rawDur * 1000) / 1000
+      : null;
+  return {
+    durationSec,
+    width: typeof obj.width === 'number' && obj.width > 0 ? obj.width : null,
+    height: typeof obj.height === 'number' && obj.height > 0 ? obj.height : null,
+    fps: typeof obj.fps === 'number' && obj.fps > 0 ? obj.fps : null,
+    sampleRate: typeof obj.sampleRate === 'number' && obj.sampleRate > 0 ? obj.sampleRate : null,
+    hasAudio: typeof obj.hasAudio === 'boolean' ? obj.hasAudio : null,
+    hasVideo: typeof obj.hasVideo === 'boolean' ? obj.hasVideo : null,
+    codec: typeof obj.codec === 'string' && obj.codec ? obj.codec : null,
+    actualSpeaker: typeof obj.actualSpeaker === 'string' ? obj.actualSpeaker : null,
+    actualMode: typeof obj.actualMode === 'string' ? obj.actualMode : null,
+    provider: typeof obj.provider === 'string' ? obj.provider : null,
+    sizeBytes: typeof obj.sizeBytes === 'number' && obj.sizeBytes >= 0 ? obj.sizeBytes : null,
+  };
+}
+
 interface VisualStudioWorkspaceProps {
   onVisualRendered?: (render: VisualRender) => void;
   onStartBackgroundVisual?: (request: BackgroundVisualRequest) => boolean;
-  onOpenInCreate?: () => void;
+  onOpenInCreate?: (handoff?: OpenInCreateHandoff) => void;
   onSpendTokens?: (cost: number, actionLabel: string) => boolean;
 }
 
@@ -135,10 +159,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const transferStrength = 85;
   const lipSyncLock = true;
   const temporalConsistency = true;
-  const [resolution, setResolution] = useState<'1080p' | '4K'>(() => {
-    const pref = loadStudioPreferences().defaultVideoResolution;
-    return pref === '4K' ? '1080p' : pref;
-  });
+  const [resolution, setResolution] = useState<'720p' | '1080p' | '4K'>('720p');
 
   // Render & Real-Time WebSocket GPU Progress
   const [rendering, setRendering] = useState(false);
@@ -147,9 +168,56 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
   const [localStepMsg, setLocalStepMsg] = useState<string>('');
   const [outputFile, setOutputFile] = useState<string | null>(null);
   const [outputVideoUrl, setOutputVideoUrl] = useState<string | null>(null);
+  const [outputJobId, setOutputJobId] = useState<string | null>(null);
+  const [outputAssetId, setOutputAssetId] = useState<string | null>(null);
+  const [outputR2Key, setOutputR2Key] = useState<string | null>(null);
+  const [outputMetadata, setOutputMetadata] = useState<MediaOutputMetadata | null>(null);
   const [outputIsSamplePreview, setOutputIsSamplePreview] = useState(false);
   const [outputPreviewOpen, setOutputPreviewOpen] = useState(false);
   const [downloadingOutput, setDownloadingOutput] = useState(false);
+  const refreshedOutputKeyRef = useRef<string | null>(null);
+
+  const outputDurationSec =
+    outputMetadata?.durationSec && outputMetadata.durationSec > 0
+      ? outputMetadata.durationSec
+      : null;
+
+  const handleOpenRenderedInCreate = () => {
+    setOutputPreviewOpen(false);
+    if (outputAssetId && outputFile && !outputIsSamplePreview) {
+      onOpenInCreate?.({
+        handoffId: `vis-${outputAssetId}-${outputJobId ?? Date.now()}`,
+        assetId: outputAssetId,
+        kind: 'video',
+        title: outputFile.replace(/\.mp4$/i, ''),
+        durationSec: outputDurationSec,
+        durationPending: outputDurationSec === null,
+        r2Key: outputR2Key,
+        outputMetadata,
+      });
+      return;
+    }
+    onOpenInCreate?.();
+  };
+
+  const handleOutputVideoError = () => {
+    if (outputIsSamplePreview) return;
+    const key = outputAssetId ?? outputJobId;
+    if (!key || refreshedOutputKeyRef.current === key) return;
+    refreshedOutputKeyRef.current = key;
+    const refreshPromise = outputAssetId
+      ? wonderApi
+          .getAssetPlaybackUrl(outputAssetId)
+          .then((r) => r.playbackUrl ?? r.downloadUrl ?? null)
+      : outputJobId
+        ? wonderApi.refreshJobMediaUrl(outputJobId).then((r) => r.url || null)
+        : Promise.resolve(null);
+    void refreshPromise
+      .then((freshUrl) => {
+        if (freshUrl) setOutputVideoUrl(freshUrl);
+      })
+      .catch(() => {});
+  };
 
   const handleDownloadOutput = async () => {
     if (!outputVideoUrl || !outputFile || downloadingOutput) return;
@@ -182,10 +250,26 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
   const liveJob = useJobRealtime(activeJobId, (finished) => {
     if (finished.status === 'completed') {
+      const finishedExtra = finished as unknown as Record<string, unknown>;
+      const meta = readOutputMeta(finishedExtra.outputMetadata ?? finishedExtra.output_metadata);
+      const assetId =
+        typeof (finishedExtra.outputAssetId ?? finishedExtra.output_asset_id) === 'string'
+          ? String(finishedExtra.outputAssetId ?? finishedExtra.output_asset_id)
+          : null;
+      const r2Key =
+        typeof (finishedExtra.outputR2Key ?? finishedExtra.output_r2_key) === 'string'
+          ? String(finishedExtra.outputR2Key ?? finishedExtra.output_r2_key)
+          : null;
+      const measuredDuration = meta?.durationSec ?? null;
       const fileName = `WONDER_${scope === 'body' ? 'FullBody' : 'Face'}_${resolution}.mp4`;
       const finalUrl = finished.outputUrl ?? videoUrl;
+      refreshedOutputKeyRef.current = null;
       setOutputFile(fileName);
       setOutputVideoUrl(finalUrl);
+      setOutputJobId(finished.id);
+      setOutputAssetId(assetId);
+      setOutputR2Key(r2Key);
+      setOutputMetadata(meta);
       setOutputIsSamplePreview(false);
       setOutputPreviewOpen(true);
       setRendering(false);
@@ -194,14 +278,21 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
         id: finished.id,
         title: fileName.replace(/\.mp4$/, ''),
         scope,
-        durationSec: 14,
+        durationSec: measuredDuration,
+        durationPending: measuredDuration === null,
         resolution,
         createdAt: 'Just now',
         thumbnailUrl: activeSourcePreview,
         videoUrl: finalUrl,
+        r2Key,
+        outputR2Key: r2Key,
+        assetId,
+        outputMetadata: meta,
       });
       toast.success('Video ready', {
-        description: `${scope === 'body' ? 'Full-body' : 'Face'} transfer finished in ${resolution}.`,
+        description: `${scope === 'body' ? 'Full-body' : 'Face'} transfer finished${
+          meta?.width && meta?.height ? ` (${meta.width}×${meta.height})` : ''
+        }.`,
       });
     } else if (finished.status === 'failed') {
       setRendering(false);
@@ -255,10 +346,26 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
 
         if (job.status === 'completed') {
           window.clearInterval(id);
+          const jobExtra = job as unknown as Record<string, unknown>;
+          const meta = readOutputMeta(jobExtra.outputMetadata ?? jobExtra.output_metadata);
+          const assetId =
+            typeof (jobExtra.outputAssetId ?? jobExtra.output_asset_id) === 'string'
+              ? String(jobExtra.outputAssetId ?? jobExtra.output_asset_id)
+              : null;
+          const r2Key =
+            typeof (jobExtra.outputR2Key ?? jobExtra.output_r2_key) === 'string'
+              ? String(jobExtra.outputR2Key ?? jobExtra.output_r2_key)
+              : null;
+          const measuredDuration = meta?.durationSec ?? null;
           const fileName = `WONDER_${scope === 'body' ? 'FullBody' : 'Face'}_${resolution}.mp4`;
           const finalUrl = outUrl ?? videoUrl;
+          refreshedOutputKeyRef.current = null;
           setOutputFile(fileName);
           setOutputVideoUrl(finalUrl);
+          setOutputJobId(job.id);
+          setOutputAssetId(assetId);
+          setOutputR2Key(r2Key);
+          setOutputMetadata(meta);
           setOutputIsSamplePreview(false);
           setOutputPreviewOpen(true);
           setRendering(false);
@@ -267,11 +374,16 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
             id: job.id,
             title: fileName.replace(/\.mp4$/, ''),
             scope,
-            durationSec: 14,
+            durationSec: measuredDuration,
+            durationPending: measuredDuration === null,
             resolution,
             createdAt: 'Just now',
             thumbnailUrl: activeSourcePreview,
             videoUrl: finalUrl,
+            r2Key,
+            outputR2Key: r2Key,
+            assetId,
+            outputMetadata: meta,
           });
         } else if (job.status === 'failed') {
           window.clearInterval(id);
@@ -644,7 +756,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 <span className="font-mono text-[10px] uppercase tracking-[0.1em] px-2.5 py-0.5 rounded-full bg-canvas-recessed border border-line text-ink shrink-0">
                   {outputIsSamplePreview
                     ? 'Sample Preview · Not a render'
-                    : `${scope === 'body' ? 'Full Body' : 'Face Only'} · ${resolution}`}
+                    : `${scope === 'body' ? 'Full Body' : 'Face Only'} · ${
+                        outputMetadata?.width && outputMetadata?.height
+                          ? `${outputMetadata.width}×${outputMetadata.height}`
+                          : resolution
+                      } · ${outputDurationSec !== null ? `${outputDurationSec.toFixed(1)}s` : 'Pending'}`}
                 </span>
               </div>
             </div>
@@ -657,6 +773,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                   autoPlay
                   playsInline
                   src={outputVideoUrl}
+                  onError={handleOutputVideoError}
                   className="w-full max-h-[62dvh] aspect-video rounded-2xl bg-black border border-line shadow-studio-lg object-contain"
                 />
               ) : (
@@ -709,10 +826,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 {onOpenInCreate && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setOutputPreviewOpen(false);
-                      onOpenInCreate();
-                    }}
+                    onClick={handleOpenRenderedInCreate}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-semibold text-ink transition-colors"
                   >
                     <span>Edit in Create</span>
@@ -1070,7 +1184,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
               {onOpenInCreate && !outputIsSamplePreview && (
                 <button
                   type="button"
-                  onClick={onOpenInCreate}
+                  onClick={handleOpenRenderedInCreate}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line hover:border-ink text-xs font-medium text-ink-secondary hover:text-ink transition-colors"
                 >
                   <span>Edit in Create</span>
@@ -1111,7 +1225,7 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line-strong hover:border-ink bg-white text-xs sm:text-sm font-medium text-ink transition-colors"
         >
           <SlidersHorizontal weight="bold" className="w-3.5 h-3.5" />
-          <span>Controls · 720p max</span>
+          <span>Controls · {resolution}</span>
         </button>
 
         <button
@@ -1348,15 +1462,25 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                 <span className="block text-xs font-medium text-ink mb-2">
                   Output Resolution
                 </span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResolution('720p')}
+                    className={`py-2 px-3 rounded-full text-xs font-mono font-medium border transition-colors ${
+                      resolution === '720p'
+                        ? 'border-ink bg-ink text-white'
+                        : 'border-line-strong bg-white text-ink hover:border-ink'
+                    }`}
+                  >
+                    720p
+                  </button>
                   <button
                     type="button"
                     disabled
-                    onClick={() => setResolution('1080p')}
                     title="1080p is unavailable for paid dispatch until verified (engine renders 720p native max)"
                     className="py-2 px-3 rounded-full text-xs font-mono font-medium border border-line bg-canvas-recessed text-ink-muted cursor-not-allowed"
                   >
-                    1080p · Unverified
+                    1080p (Soon)
                   </button>
                   <button
                     type="button"
@@ -1364,11 +1488,11 @@ export const VisualStudioWorkspace: React.FC<VisualStudioWorkspaceProps> = ({
                     title="4K is unavailable for paid dispatch (engine renders 720p native max)"
                     className="py-2 px-3 rounded-full text-xs font-mono font-medium border border-line bg-canvas-recessed text-ink-muted cursor-not-allowed"
                   >
-                    4K · Unverified
+                    4K (Soon)
                   </button>
                 </div>
                 <p className="mt-2 text-[11px] text-ink-muted leading-relaxed">
-                  Current worker outputs up to 720p native. Higher resolution tiers remain disabled until verified on real media so you are never charged for unverified output.
+                  Active engine outputs verified 720p native (576×1024 / 1024×576 processing area). Higher tiers remain disabled until verified on real media so you are never charged for unverified output.
                 </p>
               </div>
             </div>

@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, CircleNotch } from '@phosphor-icons/react';
 import { WonderToaster } from '@/components/common/WonderToaster';
 import { ScrollToTop } from '@/components/common/ScrollToTop';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { RequireAuth } from '@/components/auth/RequireAuth';
 import { LandingPage } from '@/pages/LandingPage';
 import { SignInPage } from '@/pages/auth/SignInPage';
 import { SignUpPage } from '@/pages/auth/SignUpPage';
@@ -118,9 +119,30 @@ export default function App() {
           <Route path="/verify-otp" element={<VerifyOtpPage />} />
           <Route path="/enter-otp" element={<VerifyOtpPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
-          <Route path="/onboarding" element={<OnboardingPage />} />
-          <Route path="/studio" element={<StudioPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route
+            path="/onboarding"
+            element={
+              <RequireAuth>
+                <OnboardingPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/studio"
+            element={
+              <RequireAuth>
+                <StudioPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <RequireAuth>
+                <SettingsPage />
+              </RequireAuth>
+            }
+          />
           <Route path="/privacy" element={<LegalPage mode="privacy" />} />
           <Route path="/terms" element={<LegalPage mode="terms" />} />
           <Route path="/support" element={<LegalPage mode="support" />} />

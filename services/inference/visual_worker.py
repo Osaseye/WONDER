@@ -144,9 +144,15 @@ def _download_r2_key(key: str, dest: Path) -> Path:
     return dest
 
 
-def _upload_visual_to_r2(local_path: Path, user_id: str, job_id: str, scope: str) -> str:
+def _upload_visual_to_r2(
+    local_path: Path,
+    user_id: str,
+    job_id: str,
+    scope: str,
+    key_override: str | None = None,
+) -> str:
     bucket = os.environ.get("R2_BUCKET", "wonder-media")
-    key = f"users/{user_id}/visual/{scope}/{int(time.time())}-{job_id}.mp4"
+    key = key_override or f"users/{user_id}/visual/{scope}/{int(time.time())}-{job_id}.mp4"
     s3 = _get_r2_client()
     s3.upload_file(
         str(local_path),
@@ -162,6 +168,133 @@ def _upload_visual_to_r2(local_path: Path, user_id: str, job_id: str, scope: str
         Params={"Bucket": bucket, "Key": key},
         ExpiresIn=86400,
     )
+
+
+def _probe_output_metadata(
+    path: Path,
+    *,
+    provider: str = "modal",
+    actualMode: str | None = None,
+    actualSpeaker: str | None = None,
+) -> dict[str, Any]:
+    """Probe a finished media file via ffprobe and return measured metadata.
+
+    Raises RuntimeError on missing, empty, corrupt, or streamless files.
+    """
+    media_path = Path(path)
+    if not media_path.exists() or not media_path.is_file():
+        raise RuntimeError(f"Output media file is missing: {media_path.name}")
+    size_bytes = media_path.stat().st_size
+    if size_bytes <= 0:
+        raise RuntimeError(f"Output media file is empty: {media_path.name}")
+
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,duration:stream_tags=rotate:side_data_list",
+            "-of",
+            "json",
+            str(media_path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:300]
+        raise RuntimeError(
+            f"Unable to probe output media ({media_path.name}): {err or f'ffprobe rc={proc.returncode}'}"
+        )
+
+    try:
+        parsed = json.loads(proc.stdout or "{}")
+    except Exception as exc:
+        raise RuntimeError(f"Invalid ffprobe JSON for {media_path.name}: {exc}") from exc
+
+    streams = parsed.get("streams") or []
+    if not streams:
+        raise RuntimeError(f"Output media has no streams: {media_path.name}")
+
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if video_stream is None and audio_stream is None:
+        raise RuntimeError(f"Output media has no audio or video streams: {media_path.name}")
+
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    if video_stream is not None:
+        raw_w = video_stream.get("width")
+        raw_h = video_stream.get("height")
+        if raw_w and raw_h:
+            width = int(raw_w)
+            height = int(raw_h)
+            rot = int((video_stream.get("tags") or {}).get("rotate") or 0)
+            for sd in video_stream.get("side_data_list") or []:
+                if "rotation" in sd:
+                    rot = int(sd["rotation"])
+            if abs(rot) in (90, 270):
+                width, height = height, width
+        rate_str = str(
+            video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or ""
+        ).strip()
+        if "/" in rate_str:
+            num_s, den_s = rate_str.split("/", 1)
+            try:
+                num, den = float(num_s), float(den_s)
+                if den > 0 and num > 0:
+                    fps = round(num / den, 3)
+            except ValueError:
+                pass
+        elif rate_str:
+            try:
+                val = float(rate_str)
+                if val > 0:
+                    fps = round(val, 3)
+            except ValueError:
+                pass
+
+    sample_rate: int | None = None
+    if audio_stream is not None and audio_stream.get("sample_rate") is not None:
+        try:
+            sr_val = int(audio_stream["sample_rate"])
+            if sr_val > 0:
+                sample_rate = sr_val
+        except (TypeError, ValueError):
+            pass
+
+    raw_dur = (
+        (parsed.get("format") or {}).get("duration")
+        or (video_stream or {}).get("duration")
+        or (audio_stream or {}).get("duration")
+    )
+    try:
+        duration_sec = round(float(raw_dur), 3) if raw_dur is not None else 0.0
+    except (TypeError, ValueError):
+        duration_sec = 0.0
+    if duration_sec <= 0.0:
+        raise RuntimeError(f"Output media has invalid duration ({duration_sec}s): {media_path.name}")
+
+    codec_src = video_stream if video_stream is not None else audio_stream
+    codec = str((codec_src or {}).get("codec_name") or "").strip() or None
+
+    return {
+        "durationSec": duration_sec,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "sampleRate": sample_rate,
+        "hasAudio": audio_stream is not None,
+        "hasVideo": video_stream is not None,
+        "codec": codec,
+        "actualSpeaker": actualSpeaker,
+        "actualMode": actualMode,
+        "provider": provider,
+        "sizeBytes": size_bytes,
+    }
 
 
 def _notify_webhook(
@@ -453,12 +586,12 @@ class VisualEngine:
                 ckpt_dir = _ensure_wan_weights()
                 self.ckpt_ready = True
 
-                # Match resolution_area to driving video orientation (720x1280 / 1280x720 for crisp facial detail on H100)
+                # Match resolution_area to driving video orientation (576x1024 / 1024x576 keeps 16-aligned sharpness while avoiding H100 timeouts)
                 vid_w, vid_h, _vid_dur = _probe_video_meta(driving_path)
                 if vid_h > vid_w:
-                    res_w, res_h = "720", "1280"
+                    res_w, res_h = "576", "1024"
                 else:
-                    res_w, res_h = "1280", "720"
+                    res_w, res_h = "1024", "576"
 
                 proc_dir = tmp / "process_results"
                 proc_dir.mkdir(parents=True, exist_ok=True)
@@ -561,7 +694,7 @@ class VisualEngine:
                     "--refert_num",
                     "5",
                     "--sample_steps",
-                    "20",
+                    "16",
                     "--offload_model",
                     "False",
                     "--convert_model_dtype",
@@ -674,6 +807,11 @@ class VisualEngine:
                 )
 
                 actual_w, actual_h, actual_dur = _probe_video_meta(out_path, strict=True)
+                output_metadata = _probe_output_metadata(
+                    out_path,
+                    provider="modal",
+                    actualMode=f"{pipeline}:{scope}",
+                )
                 actual_res_label = f"{actual_w}x{actual_h}"
                 print(
                     f"[WONDER VisualEngine] Job={job_id} complete scope={scope} "
@@ -683,7 +821,10 @@ class VisualEngine:
                     f"max_native_short_side={max_native_short_side}"
                 )
 
-                output_url = _upload_visual_to_r2(out_path, user_id, job_id, scope)
+                output_r2_key = f"users/{user_id}/visual/{scope}/{int(time.time())}-{job_id}.mp4"
+                output_url = _upload_visual_to_r2(
+                    out_path, user_id, job_id, scope, key_override=output_r2_key
+                )
 
                 _notify_webhook(
                     webhook_url,
@@ -693,6 +834,8 @@ class VisualEngine:
                         "progressPercent": 100,
                         "stepMessage": "Visual transfer complete",
                         "outputUrl": output_url,
+                        "outputR2Key": output_r2_key,
+                        "outputMetadata": output_metadata,
                         "width": actual_w,
                         "height": actual_h,
                         "durationSec": round(actual_dur, 3),
@@ -706,6 +849,8 @@ class VisualEngine:
                 return {
                     "status": "completed",
                     "outputUrl": output_url,
+                    "outputR2Key": output_r2_key,
+                    "outputMetadata": output_metadata,
                     "device": self.gpu_name,
                     "engine": pipeline,
                     "scope": scope,

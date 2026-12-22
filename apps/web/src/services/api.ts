@@ -3,14 +3,17 @@ import type {
   AspectMode,
   AudioSegmentSpec,
   CaptionCue,
+  DerivedResultRef,
   ExportTimelineEdl,
+  MediaOutputMetadata,
+  ShotDialogueBinding,
   V2LayoutMode,
   VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
 
 const API_BASE =
   (
-    (import.meta.env.VITE_API_URL as string | undefined) ||
+    (import.meta.env?.VITE_API_URL as string | undefined) ||
     'https://wonder-api-eight.vercel.app'
   ).replace(
     /\/$/,
@@ -60,6 +63,26 @@ export interface UploadedMediaAsset {
   publicUrl?: string | null;
   name: string;
   kind: 'audio' | 'video' | 'image';
+  durationSeconds?: number | null;
+  durationSec?: number | null;
+  outputMetadata?: MediaOutputMetadata | null;
+}
+
+export interface AssetPlaybackUrlResponse {
+  assetId: string;
+  r2Key: string;
+  downloadUrl: string;
+  playbackUrl: string;
+  expiresIn: number;
+  expiresInSeconds?: number;
+  name?: string;
+  mimeType?: string;
+  kind?: 'audio' | 'video' | 'image';
+  metadata?: MediaOutputMetadata & {
+    sizeBytes?: number;
+    mimeType?: string;
+    kind?: 'audio' | 'video' | 'image';
+  };
 }
 
 export interface JobRecord {
@@ -79,6 +102,12 @@ export interface JobRecord {
   stepMessage?: string | null;
   output_url?: string | null;
   outputUrl?: string | null;
+  output_asset_id?: string | null;
+  outputAssetId?: string | null;
+  output_r2_key?: string | null;
+  outputR2Key?: string | null;
+  output_metadata?: MediaOutputMetadata | null;
+  outputMetadata?: MediaOutputMetadata | null;
   input_payload?: Record<string, unknown> | null;
   inputPayload?: Record<string, unknown> | null;
   error_message?: string | null;
@@ -110,15 +139,20 @@ export interface MouthSyncPayload {
 }
 
 export type ProjectExportPayload = Partial<ExportTimelineEdl> & {
+  schemaVersion?: 1 | 2;
+  projectFps?: number;
   aspectRatio?: AspectMode;
   resolution?: '1080p' | '4K';
   v2LayoutMode?: V2LayoutMode;
+  captionPosition?: string | number;
   v1Segments?: Array<Omit<VideoSegmentSpec, 'thumbnails'> & { thumbnails?: string[] }>;
   v2Segments?: Array<Omit<VideoSegmentSpec, 'thumbnails'> & { thumbnails?: string[] }>;
   a1Segments?: Array<Omit<AudioSegmentSpec, 'waveformPeaks'> & { waveformPeaks?: number[] }>;
   a2Segments?: Array<Omit<AudioSegmentSpec, 'waveformPeaks'> & { waveformPeaks?: number[] }>;
   burnCaptions?: boolean;
   captions?: CaptionCue[];
+  shotDialogue?: ShotDialogueBinding[];
+  derivedResults?: DerivedResultRef[];
   muteV1Audio?: boolean;
   v1MasterVolume?: number;
   videoR2Keys?: string[];
@@ -295,7 +329,7 @@ export const wonderApi = {
     scope: 'face' | 'body';
     sourceAssetIds: string[];
     drivingVideoAssetId: string;
-    resolution: '1080p' | '4K';
+    resolution: '720p' | '1080p' | '4K';
   }) =>
     apiRequest<{ job: { id: string; status: string } }>('/api/v1/visual/generate', {
       method: 'POST',
@@ -350,6 +384,11 @@ export const wonderApi = {
     apiRequest<{ deleted: boolean; id: string }>(`/api/v1/assets/${assetId}`, {
       method: 'DELETE',
     }),
+
+  getAssetPlaybackUrl: (assetId: string) =>
+    apiRequest<AssetPlaybackUrlResponse>(
+      `/api/v1/assets/${encodeURIComponent(assetId)}/playback-url`
+    ),
 
   requestMouthSync: (projectId: string, payload: MouthSyncPayload) =>
     apiRequest<{ job: { id: string; status: string } }>(

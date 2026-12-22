@@ -144,7 +144,10 @@ export function getTtsTokenCost(script: string): number {
   return Math.max(1, Math.ceil(script.trim().length / 500)) * TOKEN_COSTS.ttsPer500Chars;
 }
 
-export function getVisualTokenCost(scope: 'face' | 'body', resolution: '1080p' | '4K'): number {
+export function getVisualTokenCost(
+  scope: 'face' | 'body',
+  resolution: '720p' | '1080p' | '4K'
+): number {
   if (scope === 'body') {
     return resolution === '4K' ? TOKEN_COSTS.visualBody4k : TOKEN_COSTS.visualBody1080p;
   }

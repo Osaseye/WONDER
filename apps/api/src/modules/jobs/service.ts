@@ -245,6 +245,9 @@ export async function createAndDispatchJob(params: CreateJobParams) {
       tokenCost: cost.tokens,
       remainingBalance,
       stepMessage: dispatch.stepMessage,
+      outputAssetId: null,
+      outputR2Key: null,
+      outputMetadata: null,
       createdAt: now,
     };
   } catch (err) {

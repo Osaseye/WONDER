@@ -14,6 +14,65 @@ export type ColorLookPreset = 'none' | 'warm' | 'mono' | 'vivid' | 'cinematic';
 
 export type CaptionStylePreset = 'pill' | 'outline' | 'minimal';
 
+export type AudioRole = 'dialogue' | 'background' | 'original' | 'sfx';
+
+export interface MediaOutputMetadata {
+  durationSec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  sampleRate?: number | null;
+  hasAudio?: boolean | null;
+  hasVideo?: boolean | null;
+  codec?: string | null;
+  sizeBytes?: number | null;
+  actualSpeaker?: string | null;
+  actualMode?: string | null;
+  provider?: string | null;
+}
+
+export interface FreezeFrameSpec {
+  sourceAssetId?: string | null;
+  sourceAssetRevision?: number | string | null;
+  sourceFrame?: number;
+  sourceTimeSec?: number;
+  holdFrames?: number;
+  holdDurationSec?: number;
+}
+
+export interface ShotDialogueBinding {
+  videoClipId: string;
+  selectedAudioClipId?: string | null;
+  relativeOffsetSec?: number;
+  sourceRangeStartSec?: number;
+  sourceRangeEndSec?: number;
+  language?: string;
+  originalSoundPolicy?: 'replace' | 'keep' | 'mute';
+}
+
+export interface DerivedResultRef {
+  id?: string;
+  sourceClipIds: string[];
+  sourceRevisions?: Record<string, number | string>;
+  settingsRevision?: number | string;
+  status?: 'pending' | 'processing' | 'completed' | 'failed' | 'stale';
+  generatedAssetId?: string | null;
+}
+
+export interface OpenInCreateHandoff {
+  handoffId: string;
+  assetId: string;
+  kind: 'audio' | 'video';
+  title: string;
+  r2Key?: string | null;
+  playbackUrl?: string | null;
+  thumbnailUrl?: string | null;
+  durationSec: number | null;
+  durationPending?: boolean;
+  outputMetadata?: MediaOutputMetadata | null;
+  placement?: 'playhead' | 'append';
+}
+
 export interface PipPlacement {
   corner: PipCorner;
   scalePct: number;
@@ -35,7 +94,10 @@ export interface VideoSegmentSpec {
   sourceUrl?: string | null;
   r2Key?: string | null;
   assetId?: string | null;
+  assetRevision?: number | string | null;
   sourceDurationSec: number;
+  durationPending?: boolean;
+  outputMetadata?: MediaOutputMetadata | null;
   trimIn: number;
   trimOut: number;
   timelineStartSec: number;
@@ -48,8 +110,13 @@ export interface VideoSegmentSpec {
   fadeInSec?: number;
   fadeOutSec?: number;
   colorLook?: ColorLookPreset;
+  volume?: number;
+  muted?: boolean;
+  embedAudioMuted?: boolean;
   linkedAudioSegId?: string | null;
+  linkGroupId?: string | null;
   isFreezeFrame?: boolean;
+  freezeSpec?: FreezeFrameSpec | null;
   thumbnails: string[];
 }
 
@@ -60,7 +127,10 @@ export interface AudioSegmentSpec {
   sourceUrl?: string | null;
   r2Key?: string | null;
   assetId?: string | null;
+  assetRevision?: number | string | null;
   sourceDurationSec: number;
+  durationPending?: boolean;
+  outputMetadata?: MediaOutputMetadata | null;
   trimIn: number;
   trimOut: number;
   timelineStartSec: number;
@@ -70,10 +140,15 @@ export interface AudioSegmentSpec {
   fadeInSec?: number;
   fadeOutSec?: number;
   playbackRate?: number;
+  linkedAudioSegId?: string | null;
+  linkGroupId?: string | null;
+  audioRole?: AudioRole;
   waveformPeaks: number[];
 }
 
 export interface ExportTimelineEdl {
+  schemaVersion?: 1 | 2;
+  projectFps?: number;
   aspectRatio: AspectMode;
   resolution: '1080p' | '4K';
   v2LayoutMode: V2LayoutMode;
@@ -87,6 +162,9 @@ export interface ExportTimelineEdl {
   canvasFitMode?: CanvasFitMode;
   captionStyle?: CaptionStylePreset;
   captionPosY?: number;
+  captionPosition?: string | number;
+  shotDialogue?: ShotDialogueBinding[];
+  derivedResults?: DerivedResultRef[];
   v1MasterVolume?: number;
   muteV1Audio?: boolean;
 }
@@ -570,4 +648,180 @@ export function resolveV1MasterVolume(payload: {
     return normalizeGainValue(payload.v1Volume, 1);
   }
   return 1;
+}
+
+export interface SerializeDraftToExportInput {
+  aspectRatio: AspectMode;
+  resolution: '1080p' | '4K';
+  projectFps?: number;
+  v2LayoutMode: V2LayoutMode;
+  pipPlacement?: PipPlacement;
+  canvasFitMode: CanvasFitMode;
+  captionStyle: CaptionStylePreset;
+  captionPosY: number;
+  captionPosition?: string | number;
+  v1Segments: VideoSegmentSpec[];
+  v2Segments: VideoSegmentSpec[];
+  a1Segments: AudioSegmentSpec[];
+  a2Segments: AudioSegmentSpec[];
+  burnCaptions: boolean;
+  captions: CaptionCue[];
+  v1Muted?: boolean;
+  v1MasterVolume?: number;
+  /** @deprecated Read-only fallback when `v1MasterVolume` is absent; never emitted. */
+  v1Volume?: number;
+  a1MasterVolume?: number;
+  a2MasterVolume?: number;
+  autoDuckA2?: boolean;
+  shotDialogue?: ShotDialogueBinding[];
+  derivedResults?: DerivedResultRef[];
+}
+
+function remoteOnlyUrl(url?: string | null): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('blob:')) return null;
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Single explicit pure serializer from editable draft state to the v2 export EDL contract.
+ * Preserves all supported M2/edit fields, never emits legacy `v1Volume`, and strips
+ * editor-only `thumbnails`, `waveformPeaks`, and ephemeral `blob:` URLs.
+ */
+export function serializeDraftToExportRequest(
+  input: SerializeDraftToExportInput
+): ExportTimelineEdl {
+  const safeProjectFps =
+    typeof input.projectFps === 'number' && Number.isFinite(input.projectFps) && input.projectFps > 0
+      ? input.projectFps
+      : 30;
+  const resolvedV1Volume = resolveV1MasterVolume({
+    v1MasterVolume: input.v1MasterVolume,
+    v1Volume: input.v1Volume,
+    muteV1Audio: input.v1Muted,
+  });
+  const muteV1Audio = Boolean(input.v1Muted) || resolvedV1Volume <= 0;
+  const a1Master =
+    typeof input.a1MasterVolume === 'number' && Number.isFinite(input.a1MasterVolume)
+      ? Math.max(0, Math.min(2, input.a1MasterVolume))
+      : 1;
+  const a2Master =
+    typeof input.a2MasterVolume === 'number' && Number.isFinite(input.a2MasterVolume)
+      ? Math.max(0, Math.min(2, input.a2MasterVolume))
+      : 1;
+
+  const mapVideo = (seg: VideoSegmentSpec): Omit<VideoSegmentSpec, 'thumbnails'> => {
+    const out: Omit<VideoSegmentSpec, 'thumbnails'> = {
+      segmentId: seg.segmentId,
+      title: seg.title,
+      color: seg.color,
+      sourceUrl: remoteOnlyUrl(seg.sourceUrl),
+      r2Key: seg.r2Key ?? null,
+      assetId: seg.assetId ?? null,
+      sourceDurationSec: seg.sourceDurationSec,
+      trimIn: seg.trimIn,
+      trimOut: seg.trimOut,
+      timelineStartSec: seg.timelineStartSec,
+      layoutMode: seg.layoutMode ?? input.v2LayoutMode,
+      transitionIn: seg.transitionIn ?? 'none',
+      transitionDurationSec: seg.transitionDurationSec ?? 0.4,
+      playbackRate: safeRate(seg.playbackRate),
+      panY: seg.panY ?? 50,
+      zoom: seg.zoom ?? 1,
+      fadeInSec: seg.fadeInSec ?? 0,
+      fadeOutSec: seg.fadeOutSec ?? 0,
+      colorLook: seg.colorLook ?? 'none',
+      linkedAudioSegId: seg.linkedAudioSegId ?? null,
+      ...(seg.assetRevision !== undefined ? { assetRevision: seg.assetRevision } : {}),
+      ...(seg.linkGroupId !== undefined ? { linkGroupId: seg.linkGroupId } : {}),
+      ...(seg.embedAudioMuted !== undefined ? { embedAudioMuted: Boolean(seg.embedAudioMuted) } : {}),
+      ...(seg.volume !== undefined ? { volume: seg.volume } : {}),
+      ...(seg.muted !== undefined ? { muted: Boolean(seg.muted) } : {}),
+      ...(seg.isFreezeFrame ? { isFreezeFrame: true } : {}),
+      ...(seg.freezeSpec !== undefined ? { freezeSpec: seg.freezeSpec } : {}),
+    };
+    return out;
+  };
+
+  const mapAudio = (
+    seg: AudioSegmentSpec,
+    masterVol: number,
+    isA2: boolean
+  ): Omit<AudioSegmentSpec, 'waveformPeaks'> => {
+    const duckVal =
+      typeof input.autoDuckA2 === 'boolean' && isA2
+        ? input.autoDuckA2 && seg.duckUnderA1 !== false
+        : Boolean(seg.duckUnderA1);
+    return {
+      segmentId: seg.segmentId,
+      title: seg.title,
+      color: seg.color,
+      sourceUrl: remoteOnlyUrl(seg.sourceUrl),
+      r2Key: seg.r2Key ?? null,
+      assetId: seg.assetId ?? null,
+      sourceDurationSec: seg.sourceDurationSec,
+      trimIn: seg.trimIn,
+      trimOut: seg.trimOut,
+      timelineStartSec: seg.timelineStartSec,
+      volume: Number(Math.max(0, Math.min(2, seg.volume * masterVol)).toFixed(3)),
+      muted: Boolean(seg.muted),
+      duckUnderA1: isA2 ? duckVal : Boolean(seg.duckUnderA1),
+      fadeInSec: seg.fadeInSec ?? 0,
+      fadeOutSec: seg.fadeOutSec ?? 0,
+      playbackRate: safeRate(seg.playbackRate),
+      ...(seg.assetRevision !== undefined ? { assetRevision: seg.assetRevision } : {}),
+      ...(seg.linkedAudioSegId !== undefined ? { linkedAudioSegId: seg.linkedAudioSegId } : {}),
+      ...(seg.linkGroupId !== undefined ? { linkGroupId: seg.linkGroupId } : {}),
+      ...(seg.audioRole !== undefined ? { audioRole: seg.audioRole } : {}),
+    };
+  };
+
+  return {
+    schemaVersion: 2,
+    projectFps: safeProjectFps,
+    aspectRatio: input.aspectRatio,
+    resolution: input.resolution,
+    v2LayoutMode: input.v2LayoutMode,
+    ...(input.pipPlacement ? { pipPlacement: input.pipPlacement } : {}),
+    canvasFitMode: input.canvasFitMode,
+    captionStyle: input.captionStyle,
+    captionPosY: input.captionPosY,
+    captionPosition: input.captionPosition ?? input.captionPosY,
+    v1Segments: input.v1Segments.map(mapVideo),
+    v2Segments: input.v2Segments.map(mapVideo),
+    a1Segments: input.a1Segments.map((s) => mapAudio(s, a1Master, false)),
+    a2Segments: input.a2Segments.map((s) => mapAudio(s, a2Master, true)),
+    burnCaptions: Boolean(input.burnCaptions && input.captions.length > 0),
+    captions: input.burnCaptions ? input.captions.map((c) => ({ ...c })) : [],
+    ...(input.shotDialogue !== undefined ? { shotDialogue: input.shotDialogue } : {}),
+    ...(input.derivedResults !== undefined ? { derivedResults: input.derivedResults } : {}),
+    muteV1Audio,
+    v1MasterVolume: muteV1Audio ? 0 : Number(resolvedV1Volume.toFixed(3)),
+  };
+}
+
+/**
+ * Pure one-shot handoff deduplication helper. Ensures an exact `handoffId` is consumed
+ * at most once even across remounts or duplicate triggers.
+ */
+export function consumeHandoffOnce(
+  handoff: OpenInCreateHandoff | null | undefined,
+  consumedIds: ReadonlyArray<string>
+): {
+  consumed: boolean;
+  nextConsumedIds: string[];
+  handoff: OpenInCreateHandoff | null;
+} {
+  if (!handoff || !handoff.handoffId || !handoff.assetId) {
+    return { consumed: false, nextConsumedIds: [...consumedIds], handoff: null };
+  }
+  if (consumedIds.includes(handoff.handoffId)) {
+    return { consumed: false, nextConsumedIds: [...consumedIds], handoff: null };
+  }
+  return {
+    consumed: true,
+    nextConsumedIds: [...consumedIds, handoff.handoffId].slice(-100),
+    handoff,
+  };
 }

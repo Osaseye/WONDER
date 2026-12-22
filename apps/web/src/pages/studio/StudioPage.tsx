@@ -36,6 +36,7 @@ import {
   VisualStudioWorkspace,
   type BackgroundVisualRequest,
 } from '@/components/studio/VisualStudioWorkspace';
+import type { MediaOutputMetadata, OpenInCreateHandoff } from '@/lib/createTimelineTypes';
 import { CreateStudioWorkspace } from '@/components/studio/CreateStudioWorkspace';
 import { TokensModal } from '@/components/studio/TokensModal';
 import { getSupabaseClient } from '@/lib/supabase';
@@ -236,6 +237,10 @@ export const StudioPage: React.FC = () => {
   // Renders & transport
   const [renders, setRenders] = useState<StudioRender[]>(INITIAL_RENDERS);
   const [visualRenders, setVisualRenders] = useState<VisualRender[]>(INITIAL_VISUAL_RENDERS);
+  const [pendingCreateHandoff, setPendingCreateHandoff] = useState<OpenInCreateHandoff | null>(null);
+  const handleHandoffConsumed = useCallback((handoffId: string) => {
+    setPendingCreateHandoff((prev) => (prev?.handoffId === handoffId ? null : prev));
+  }, []);
   const [activeRenderId, setActiveRenderId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -474,7 +479,6 @@ export const StudioPage: React.FC = () => {
   const activeRender = activeRenderId
     ? renders.find((r) => r.id === activeRenderId) ?? null
     : null;
-  const estDurationSec = Math.max(1, Math.round(script.trim().length / 13));
   const remainingTtsChars = Math.max(0, MAX_TTS_CHARS - script.length);
   const ttsTokenCost = getTtsTokenCost(script);
 
@@ -614,11 +618,56 @@ export const StudioPage: React.FC = () => {
     return () => window.clearInterval(id);
   }, [cloneRecording, stopMicRecording]);
 
+  const extractJobOutputFields = (rawJob: unknown): {
+    outputAssetId: string | null;
+    outputR2Key: string | null;
+    outputMetadata: MediaOutputMetadata | null;
+    measuredDurationSec: number | null;
+  } => {
+    const obj = (rawJob && typeof rawJob === 'object' ? rawJob : {}) as Record<string, unknown>;
+    const rawAssetId = obj.outputAssetId ?? obj.output_asset_id;
+    const outputAssetId = typeof rawAssetId === 'string' && rawAssetId.trim() ? rawAssetId.trim() : null;
+    const rawKey = obj.outputR2Key ?? obj.output_r2_key;
+    const outputR2Key = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : null;
+    const rawMeta = obj.outputMetadata ?? obj.output_metadata;
+    let outputMetadata: MediaOutputMetadata | null = null;
+    let measuredDurationSec: number | null = null;
+    if (rawMeta && typeof rawMeta === 'object') {
+      const m = rawMeta as Record<string, unknown>;
+      const rawDur = m.durationSec ?? m.duration_sec;
+      if (typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0) {
+        measuredDurationSec = Math.round(rawDur * 1000) / 1000;
+      }
+      outputMetadata = {
+        durationSec: measuredDurationSec,
+        width: typeof m.width === 'number' && m.width > 0 ? m.width : null,
+        height: typeof m.height === 'number' && m.height > 0 ? m.height : null,
+        fps: typeof m.fps === 'number' && m.fps > 0 ? m.fps : null,
+        sampleRate: typeof m.sampleRate === 'number' && m.sampleRate > 0 ? m.sampleRate : null,
+        hasAudio: typeof m.hasAudio === 'boolean' ? m.hasAudio : null,
+        hasVideo: typeof m.hasVideo === 'boolean' ? m.hasVideo : null,
+        codec: typeof m.codec === 'string' && m.codec ? m.codec : null,
+        actualSpeaker: typeof m.actualSpeaker === 'string' ? m.actualSpeaker : null,
+        actualMode: typeof m.actualMode === 'string' ? m.actualMode : null,
+        provider: typeof m.provider === 'string' ? m.provider : null,
+        sizeBytes: typeof m.sizeBytes === 'number' && m.sizeBytes >= 0 ? m.sizeBytes : null,
+      };
+    }
+    return { outputAssetId, outputR2Key, outputMetadata, measuredDurationSec };
+  };
+
   const pollAudioJob = useCallback(
     async (
       jobId: string,
       fallbackError: string
-    ): Promise<{ outputUrl: string | null; stepMessage: string | null }> => {
+    ): Promise<{
+      outputUrl: string | null;
+      outputAssetId: string | null;
+      outputR2Key: string | null;
+      outputMetadata: MediaOutputMetadata | null;
+      measuredDurationSec: number | null;
+      stepMessage: string | null;
+    }> => {
       for (let attempt = 0; attempt < 90; attempt++) {
         await new Promise((r) => window.setTimeout(r, 1000));
         const polled = await wonderApi.getJob(jobId);
@@ -626,7 +675,8 @@ export const StudioPage: React.FC = () => {
         const stepMessage = polled.job.stepMessage ?? polled.job.step_message ?? null;
         const errorMsg = polled.job.errorMessage ?? polled.job.error_message;
         if (polled.job.status === 'completed') {
-          return { outputUrl, stepMessage };
+          const extra = extractJobOutputFields(polled.job);
+          return { outputUrl, stepMessage, ...extra };
         }
         if (polled.job.status === 'failed') {
           throw new Error(errorMsg || fallbackError);
@@ -677,25 +727,33 @@ export const StudioPage: React.FC = () => {
         title: customTitle || undefined,
       });
       jobDispatched = true;
-      const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
-        job.id,
-        'Voice synthesis failed'
-      );
+      const {
+        outputUrl: resolvedAudioUrl,
+        outputAssetId,
+        outputR2Key,
+        outputMetadata,
+        measuredDurationSec,
+      } = await pollAudioJob(job.id, 'Voice synthesis failed');
       if (!resolvedAudioUrl) {
         throw new Error('No audio file returned. Please try again.');
       }
 
-      const duration = Math.max(4, Math.min(45, Math.round(trimmed.length / 13)));
       const newRender: StudioRender = {
         id: job.id,
         title: resolvedTitle,
         voiceName: selectedVoice.name,
         mode: 'TTS',
-        durationSec: duration,
+        durationSec: measuredDurationSec ?? 0,
+        measuredDurationSec,
+        durationPending: measuredDurationSec === null,
         format,
         createdAt: 'Just now',
         scriptText: trimmed,
         audioUrl: resolvedAudioUrl,
+        r2Key: outputR2Key,
+        outputR2Key,
+        assetId: outputAssetId,
+        outputMetadata,
         bars: Array.from({ length: 24 }, (_, idx) =>
           Math.round(28 + ((idx * 37 + trimmed.length * 13) % 66))
         ),
@@ -801,8 +859,8 @@ export const StudioPage: React.FC = () => {
 
   const startBackgroundVisualRender = useCallback(
     (req: BackgroundVisualRequest): boolean => {
-      // X01 client boundary: match API gate — do not charge tokens for unverified 1080p/4K tiers.
-      const verifiedVisualResolutions: ReadonlyArray<'1080p' | '4K'> = [];
+      // X01 client boundary: match API gate — only 720p native is verified; block unverified 1080p/4K tiers.
+      const verifiedVisualResolutions: ReadonlyArray<'720p' | '1080p' | '4K'> = ['720p'];
       if (!verifiedVisualResolutions.includes(req.resolution)) {
         toast.error('Visual resolution tier unavailable', {
           description: `${req.resolution} is disabled until a verified output tier matches the active engine (max 720p native). No tokens were charged.`,
@@ -892,8 +950,12 @@ export const StudioPage: React.FC = () => {
           jobDispatched = true;
           updateSaving({ jobId: job.id, progressPercent: 26, stepMessage: 'Rendering video…' });
 
-          // Poll until completed or failed (up to ~12 min for longer 4K/1080p swaps)
+          // Poll until completed or failed (up to ~12 min for longer swaps)
           let finalUrl: string | null = null;
+          let finalAssetId: string | null = null;
+          let finalR2Key: string | null = null;
+          let finalMetadata: MediaOutputMetadata | null = null;
+          let finalDurationSec: number | null = null;
           for (let attempt = 0; attempt < 280; attempt += 1) {
             await new Promise((r) => window.setTimeout(r, 2500));
             const res = await wonderApi.getJob(job.id);
@@ -912,7 +974,12 @@ export const StudioPage: React.FC = () => {
               if (!outUrl) {
                 throw new Error('Render finished without a generated video output URL.');
               }
+              const extra = extractJobOutputFields(j);
               finalUrl = outUrl;
+              finalAssetId = extra.outputAssetId;
+              finalR2Key = extra.outputR2Key;
+              finalMetadata = extra.outputMetadata;
+              finalDurationSec = extra.measuredDurationSec;
               break;
             }
             if (j.status === 'failed') {
@@ -931,11 +998,16 @@ export const StudioPage: React.FC = () => {
               id: job.id,
               title: req.title,
               scope: req.scope,
-              durationSec: 14,
+              durationSec: finalDurationSec,
+              durationPending: finalDurationSec === null,
               resolution: req.resolution,
               createdAt: 'Just now',
               thumbnailUrl: req.sourcePreviewUrl,
               videoUrl: finalUrl,
+              r2Key: finalR2Key,
+              outputR2Key: finalR2Key,
+              assetId: finalAssetId,
+              outputMetadata: finalMetadata,
             },
             ...prev,
           ]);
@@ -1070,10 +1142,13 @@ export const StudioPage: React.FC = () => {
         title: customTitle || undefined,
       });
       jobDispatched = true;
-      const { outputUrl: resolvedAudioUrl } = await pollAudioJob(
-        job.id,
-        'Voice conversion failed'
-      );
+      const {
+        outputUrl: resolvedAudioUrl,
+        outputAssetId,
+        outputR2Key,
+        outputMetadata,
+        measuredDurationSec,
+      } = await pollAudioJob(job.id, 'Voice conversion failed');
       if (!resolvedAudioUrl) {
         throw new Error('No audio file returned. Please try again.');
       }
@@ -1083,10 +1158,16 @@ export const StudioPage: React.FC = () => {
         title: resolvedTitle,
         voiceName: selectedVoice.name,
         mode: 'Convert',
-        durationSec: 16,
+        durationSec: measuredDurationSec ?? 0,
+        measuredDurationSec,
+        durationPending: measuredDurationSec === null,
         format,
         createdAt: 'Just now',
         audioUrl: resolvedAudioUrl,
+        r2Key: outputR2Key,
+        outputR2Key,
+        assetId: outputAssetId,
+        outputMetadata,
         bars: Array.from({ length: 24 }, (_, idx) =>
           Math.round(32 + ((idx * 29 + 19) % 60))
         ),
@@ -1442,7 +1523,7 @@ export const StudioPage: React.FC = () => {
                         remainingTtsChars <= 200 ? 'text-ink font-semibold' : 'text-ink-muted'
                       }`}
                     >
-                      {remainingTtsChars.toLocaleString()} left · ~{estDurationSec}s
+                      {remainingTtsChars.toLocaleString()} left
                     </span>
                   </div>
 
@@ -1712,7 +1793,12 @@ export const StudioPage: React.FC = () => {
                 setVisualRenders((prev) => [render, ...prev])
               }
               onStartBackgroundVisual={startBackgroundVisualRender}
-              onOpenInCreate={() => setEngine('create')}
+              onOpenInCreate={(handoff?: OpenInCreateHandoff) => {
+                if (handoff?.assetId) {
+                  setPendingCreateHandoff(handoff);
+                }
+                setEngine('create');
+              }}
               onSpendTokens={consumeTokens}
             />
           </div>
@@ -1726,6 +1812,8 @@ export const StudioPage: React.FC = () => {
               visualRenders={visualRenders}
               onSpendTokens={consumeTokens}
               onRefundTokens={refundLocalOptimistic}
+              pendingHandoff={pendingCreateHandoff}
+              onHandoffConsumed={handleHandoffConsumed}
             />
           </div>
         )}
@@ -2136,7 +2224,9 @@ export const StudioPage: React.FC = () => {
                 title,
                 voiceName: 'Studio Master',
                 mode: 'TTS',
-                durationSec: 20,
+                durationSec: 0,
+                measuredDurationSec: null,
+                durationPending: true,
                 format: 'WAV 48kHz',
                 createdAt: 'Saved',
                 audioUrl: outputUrl,

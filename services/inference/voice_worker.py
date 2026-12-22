@@ -208,6 +208,133 @@ def _put_r2_bytes(data: bytes, key: str, content_type: str) -> str:
     )
 
 
+def _probe_output_metadata(
+    path: Path,
+    *,
+    provider: str = "modal",
+    actualMode: str | None = None,
+    actualSpeaker: str | None = None,
+) -> dict[str, Any]:
+    """Probe a finished audio/media file via ffprobe and return measured metadata.
+
+    Raises RuntimeError on missing, empty, corrupt, or streamless files.
+    """
+    media_path = Path(path)
+    if not media_path.exists() or not media_path.is_file():
+        raise RuntimeError(f"Output media file is missing: {media_path.name}")
+    size_bytes = media_path.stat().st_size
+    if size_bytes <= 0:
+        raise RuntimeError(f"Output media file is empty: {media_path.name}")
+
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,duration:stream_tags=rotate:side_data_list",
+            "-of",
+            "json",
+            str(media_path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:300]
+        raise RuntimeError(
+            f"Unable to probe output media ({media_path.name}): {err or f'ffprobe rc={proc.returncode}'}"
+        )
+
+    try:
+        parsed = json.loads(proc.stdout or "{}")
+    except Exception as exc:
+        raise RuntimeError(f"Invalid ffprobe JSON for {media_path.name}: {exc}") from exc
+
+    streams = parsed.get("streams") or []
+    if not streams:
+        raise RuntimeError(f"Output media has no streams: {media_path.name}")
+
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if video_stream is None and audio_stream is None:
+        raise RuntimeError(f"Output media has no audio or video streams: {media_path.name}")
+
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    if video_stream is not None:
+        raw_w = video_stream.get("width")
+        raw_h = video_stream.get("height")
+        if raw_w and raw_h:
+            width = int(raw_w)
+            height = int(raw_h)
+            rot = int((video_stream.get("tags") or {}).get("rotate") or 0)
+            for sd in video_stream.get("side_data_list") or []:
+                if "rotation" in sd:
+                    rot = int(sd["rotation"])
+            if abs(rot) in (90, 270):
+                width, height = height, width
+        rate_str = str(
+            video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or ""
+        ).strip()
+        if "/" in rate_str:
+            num_s, den_s = rate_str.split("/", 1)
+            try:
+                num, den = float(num_s), float(den_s)
+                if den > 0 and num > 0:
+                    fps = round(num / den, 3)
+            except ValueError:
+                pass
+        elif rate_str:
+            try:
+                val = float(rate_str)
+                if val > 0:
+                    fps = round(val, 3)
+            except ValueError:
+                pass
+
+    sample_rate: int | None = None
+    if audio_stream is not None and audio_stream.get("sample_rate") is not None:
+        try:
+            sr_val = int(audio_stream["sample_rate"])
+            if sr_val > 0:
+                sample_rate = sr_val
+        except (TypeError, ValueError):
+            pass
+
+    raw_dur = (
+        (parsed.get("format") or {}).get("duration")
+        or (video_stream or {}).get("duration")
+        or (audio_stream or {}).get("duration")
+    )
+    try:
+        duration_sec = round(float(raw_dur), 3) if raw_dur is not None else 0.0
+    except (TypeError, ValueError):
+        duration_sec = 0.0
+    if duration_sec <= 0.0:
+        raise RuntimeError(f"Output media has invalid duration ({duration_sec}s): {media_path.name}")
+
+    codec_src = video_stream if video_stream is not None else audio_stream
+    codec = str((codec_src or {}).get("codec_name") or "").strip() or None
+
+    return {
+        "durationSec": duration_sec,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "sampleRate": sample_rate,
+        "hasAudio": audio_stream is not None,
+        "hasVideo": video_stream is not None,
+        "codec": codec,
+        "actualSpeaker": actualSpeaker,
+        "actualMode": actualMode,
+        "provider": provider,
+        "sizeBytes": size_bytes,
+    }
+
+
 def _upload_audio_to_r2(
     audio_bytes: bytes,
     user_id: str,
@@ -703,8 +830,15 @@ class VoiceEngine:
             with tempfile.TemporaryDirectory() as tmpdir:
                 tmp = Path(tmpdir)
                 raw_path = _download_r2_key(str(reference_key), tmp / "raw_ref")
-                _, meta, output_url = self._analyze_and_build_profile(
+                f5_wav_path, meta, output_url = self._analyze_and_build_profile(
                     raw_path, tmp, user_id, profile_id
+                )
+                output_r2_key = f"users/{user_id}/voice/profiles/{profile_id}.wav"
+                output_metadata = _probe_output_metadata(
+                    f5_wav_path,
+                    provider="modal",
+                    actualSpeaker=profile_id,
+                    actualMode="voice_clone",
                 )
 
             summary = (
@@ -719,9 +853,17 @@ class VoiceEngine:
                     "progressPercent": 100,
                     "stepMessage": summary,
                     "outputUrl": output_url,
+                    "outputR2Key": output_r2_key,
+                    "outputMetadata": output_metadata,
                 },
             )
-            return {"status": "completed", "outputUrl": output_url, "analysis": meta}
+            return {
+                "status": "completed",
+                "outputUrl": output_url,
+                "outputR2Key": output_r2_key,
+                "outputMetadata": output_metadata,
+                "analysis": meta,
+            }
 
         except Exception as exc:
             print(f"[WONDER VoiceEngine] Clone error: {exc}")
@@ -804,13 +946,29 @@ class VoiceEngine:
 
                     wav_out, sample_rate, _ = f5.infer(**infer_kwargs)
                     samples = wav_out
+                    actual_speaker = voice_id
+                    actual_mode = "f5-tts-clone"
             else:
-                samples, sample_rate, _ = self._run_preset_tts(
+                samples, sample_rate, preset_engine_voice = self._run_preset_tts(
                     script, voice_id, speed, expressiveness
                 )
+                actual_speaker = str(preset_engine_voice)
+                actual_mode = f"preset:{voice_id}"
 
             final_bytes, ext = _encode_audio_bytes(samples, int(sample_rate), fmt)
-            output_url = _upload_audio_to_r2(final_bytes, user_id, job_id, ext)
+            with tempfile.TemporaryDirectory() as probe_tmp:
+                out_audio_path = Path(probe_tmp) / f"tts_output.{ext}"
+                out_audio_path.write_bytes(final_bytes)
+                output_metadata = _probe_output_metadata(
+                    out_audio_path,
+                    provider="modal",
+                    actualSpeaker=actual_speaker,
+                    actualMode=actual_mode,
+                )
+            output_r2_key = f"users/{user_id}/voice/renders/{int(time.time())}-{job_id}.{ext}"
+            output_url = _upload_audio_to_r2(
+                final_bytes, user_id, job_id, ext, key_override=output_r2_key
+            )
 
             _notify_webhook(
                 webhook_url,
@@ -820,9 +978,16 @@ class VoiceEngine:
                     "progressPercent": 100,
                     "stepMessage": "Voice ready",
                     "outputUrl": output_url,
+                    "outputR2Key": output_r2_key,
+                    "outputMetadata": output_metadata,
                 },
             )
-            return {"status": "completed", "outputUrl": output_url}
+            return {
+                "status": "completed",
+                "outputUrl": output_url,
+                "outputR2Key": output_r2_key,
+                "outputMetadata": output_metadata,
+            }
 
         except Exception as exc:
             print(f"[WONDER VoiceEngine] TTS error (mode={mode}): {exc}")
@@ -992,7 +1157,18 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
             weights_vol.commit()
             samples, sr = sf.read(str(wav_outputs[0]), dtype="float32")
             final_bytes, ext = _encode_audio_bytes(samples, int(sr), fmt)
-            output_url = _upload_audio_to_r2(final_bytes, user_id, job_id, ext)
+            out_vc_path = tmp / f"vc_output.{ext}"
+            out_vc_path.write_bytes(final_bytes)
+            output_metadata = _probe_output_metadata(
+                out_vc_path,
+                provider="modal",
+                actualSpeaker=target_voice_id,
+                actualMode="seed-vc-custom" if mode == "custom" else "seed-vc-preset",
+            )
+            output_r2_key = f"users/{user_id}/voice/renders/{int(time.time())}-{job_id}.{ext}"
+            output_url = _upload_audio_to_r2(
+                final_bytes, user_id, job_id, ext, key_override=output_r2_key
+            )
 
         _notify_webhook(
             webhook_url,
@@ -1002,9 +1178,16 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
                 "progressPercent": 100,
                 "stepMessage": "Voice conversion complete",
                 "outputUrl": output_url,
+                "outputR2Key": output_r2_key,
+                "outputMetadata": output_metadata,
             },
         )
-        return {"status": "completed", "outputUrl": output_url}
+        return {
+            "status": "completed",
+            "outputUrl": output_url,
+            "outputR2Key": output_r2_key,
+            "outputMetadata": output_metadata,
+        }
 
     except Exception as exc:
         print(f"[WONDER VoiceEngine] Voice conversion error (mode={mode}): {exc}")

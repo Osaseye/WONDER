@@ -655,6 +655,13 @@ export class StudioRealtimeAudioMixer {
 
   private pendingPlayElements = new WeakSet<HTMLAudioElement>();
 
+  private pendingMetadataElements = new WeakSet<HTMLAudioElement>();
+
+  private desiredPlayback = new WeakMap<
+    HTMLAudioElement,
+    { active: boolean; targetSourceSec: number; rate: number }
+  >();
+
   private attachedV1Video: HTMLVideoElement | null = null;
 
   private attachedV1BaseVolume = 1;
@@ -752,7 +759,9 @@ export class StudioRealtimeAudioMixer {
     if (targetV1) {
       const baseV1Vol =
         v1MasterVolume !== undefined ? clamp01(v1MasterVolume) : this.attachedV1BaseVolume;
-      if (!playing || v1Muted) {
+      if (v1Muted) {
+        targetV1.muted = true;
+      } else if (!playing) {
         if (v1Muted !== undefined) {
           targetV1.muted = v1Muted;
         }
@@ -807,11 +816,13 @@ export class StudioRealtimeAudioMixer {
         audio.preload = 'auto';
         audio.dataset.sourceUrl = seg.sourceUrl;
         audio.src = seg.sourceUrl;
+        audio.load();
         elementMap.set(seg.segmentId, audio);
       } else if (audio.dataset.sourceUrl !== seg.sourceUrl) {
         audio.pause();
         audio.dataset.sourceUrl = seg.sourceUrl;
         audio.src = seg.sourceUrl;
+        audio.load();
       }
 
       const isThisActive = Boolean(
@@ -842,6 +853,7 @@ export class StudioRealtimeAudioMixer {
       audio.muted = Boolean(seg.muted);
 
       if (!isThisActive || !activeMatch) {
+        this.desiredPlayback.set(audio, { active: false, targetSourceSec: 0, rate });
         if (!audio.paused) {
           audio.pause();
         }
@@ -853,6 +865,45 @@ export class StudioRealtimeAudioMixer {
       }
 
       const targetSourceSec = Math.max(0, activeMatch.sourceTimeSec);
+      this.desiredPlayback.set(audio, { active: true, targetSourceSec, rate });
+
+      if (audio.readyState < 1) {
+        if (!this.pendingMetadataElements.has(audio)) {
+          const audioRef = audio;
+          this.pendingMetadataElements.add(audioRef);
+          const onMetadata = () => {
+            this.pendingMetadataElements.delete(audioRef);
+            const desired = this.desiredPlayback.get(audioRef);
+            if (!desired || !desired.active) return;
+            try {
+              if (Math.abs(audioRef.playbackRate - desired.rate) > 0.001) {
+                audioRef.playbackRate = desired.rate;
+              }
+              audioRef.currentTime = Math.min(
+                desired.targetSourceSec,
+                Number.isFinite(audioRef.duration) && audioRef.duration > 0.05
+                  ? Math.max(0, audioRef.duration - 0.02)
+                  : desired.targetSourceSec
+              );
+            } catch {
+              // Ignore transient seek errors
+            }
+            if (audioRef.paused && !this.pendingPlayElements.has(audioRef)) {
+              this.pendingPlayElements.add(audioRef);
+              const pp = audioRef.play();
+              if (pp && typeof pp.then === 'function') {
+                pp.catch(() => {}).finally(() => {
+                  this.pendingPlayElements.delete(audioRef);
+                });
+              } else {
+                this.pendingPlayElements.delete(audioRef);
+              }
+            }
+          };
+          audioRef.addEventListener('loadedmetadata', onMetadata, { once: true });
+        }
+        continue;
+      }
       const seekTolerance = audio.paused
         ? PAUSED_SEEK_TOLERANCE_SEC
         : SEEK_DRIFT_TOLERANCE_SEC;

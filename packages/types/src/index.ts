@@ -22,6 +22,64 @@ export interface UserProfile {
 }
 
 export type AssetKind = 'audio' | 'video' | 'image';
+export type AudioRole = 'dialogue' | 'background' | 'original' | 'sfx';
+
+export interface MediaOutputMetadata {
+  durationSec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  sampleRate?: number | null;
+  hasAudio?: boolean | null;
+  hasVideo?: boolean | null;
+  codec?: string | null;
+  sizeBytes?: number | null;
+  actualSpeaker?: string | null;
+  actualMode?: string | null;
+  provider?: string | null;
+}
+
+export interface FreezeFrameSpec {
+  sourceAssetId?: string | null;
+  sourceAssetRevision?: number | string | null;
+  sourceFrame?: number;
+  sourceTimeSec?: number;
+  holdFrames?: number;
+  holdDurationSec?: number;
+}
+
+export interface ShotDialogueBinding {
+  videoClipId: string;
+  selectedAudioClipId?: string | null;
+  relativeOffsetSec?: number;
+  sourceRangeStartSec?: number;
+  sourceRangeEndSec?: number;
+  language?: string;
+  originalSoundPolicy?: 'replace' | 'keep' | 'mute';
+}
+
+export interface DerivedResultRef {
+  id?: string;
+  sourceClipIds: string[];
+  sourceRevisions?: Record<string, number | string>;
+  settingsRevision?: number | string;
+  status?: 'pending' | 'processing' | 'completed' | 'failed' | 'stale';
+  generatedAssetId?: string | null;
+}
+
+export interface OpenInCreateHandoff {
+  handoffId: string;
+  assetId: string;
+  kind: 'audio' | 'video';
+  title: string;
+  r2Key?: string | null;
+  playbackUrl?: string | null;
+  thumbnailUrl?: string | null;
+  durationSec: number | null;
+  durationPending?: boolean;
+  outputMetadata?: MediaOutputMetadata | null;
+  placement?: 'playhead' | 'append';
+}
 
 export interface MediaAsset {
   id: string;
@@ -34,6 +92,10 @@ export interface MediaAsset {
   publicUrl?: string | null;
   sizeBytes: number;
   durationSeconds?: number | null;
+  durationSec?: number | null;
+  durationPending?: boolean;
+  assetRevision?: number | string | null;
+  outputMetadata?: MediaOutputMetadata | null;
   originStudio: StudioType;
   createdAt: string;
 }
@@ -108,7 +170,9 @@ export interface InferenceJob {
   stepMessage?: string | null;
   inputPayload: Record<string, unknown>;
   outputAssetId?: string | null;
+  outputR2Key?: string | null;
   outputUrl?: string | null;
+  outputMetadata?: MediaOutputMetadata | null;
   errorMessage?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -141,11 +205,27 @@ export interface ExportVideoSegmentDto {
   sourceUrl?: string | null;
   r2Key?: string | null;
   assetId?: string | null;
+  assetRevision?: number | string | null;
   sourceDurationSec?: number;
   trimIn: number;
   trimOut: number;
   timelineStartSec: number;
+  playbackRate?: number;
+  transitionIn?: string | null;
+  transitionDurationSec?: number;
   layoutMode?: V2LayoutMode;
+  panY?: number;
+  zoom?: number;
+  colorLook?: string | null;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  volume?: number;
+  muted?: boolean;
+  embedAudioMuted?: boolean;
+  linkedAudioSegId?: string | null;
+  linkGroupId?: string | null;
+  isFreezeFrame?: boolean;
+  freezeSpec?: FreezeFrameSpec | null;
 }
 
 export interface ExportAudioSegmentDto {
@@ -155,16 +235,25 @@ export interface ExportAudioSegmentDto {
   sourceUrl?: string | null;
   r2Key?: string | null;
   assetId?: string | null;
+  assetRevision?: number | string | null;
   sourceDurationSec?: number;
   trimIn: number;
   trimOut: number;
   timelineStartSec: number;
+  playbackRate?: number;
   volume: number;
   muted?: boolean;
   duckUnderA1?: boolean;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  linkedAudioSegId?: string | null;
+  linkGroupId?: string | null;
+  audioRole?: AudioRole;
 }
 
 export interface ExportTimelineEdlDto {
+  schemaVersion?: 1 | 2;
+  projectFps?: number;
   aspectRatio: AspectRatio;
   resolution: ExportResolution;
   v2LayoutMode: V2LayoutMode;
@@ -172,18 +261,38 @@ export interface ExportTimelineEdlDto {
   canvasFitMode: CanvasFitMode;
   captionStyle: CaptionStyle;
   captionPosY: number;
+  captionPosition?: string | number;
   v1Segments: ExportVideoSegmentDto[];
   v2Segments: ExportVideoSegmentDto[];
   a1Segments: ExportAudioSegmentDto[];
   a2Segments: ExportAudioSegmentDto[];
   burnCaptions: boolean;
   captions: CaptionCueDto[];
+  shotDialogue?: ShotDialogueBinding[];
+  derivedResults?: DerivedResultRef[];
   muteV1Audio?: boolean;
   v1MasterVolume?: number;
   videoR2Keys?: string[];
   audioR2Keys?: string[];
   videoAssetIds?: string[];
   audioAssetIds?: string[];
+}
+
+export interface AssetPlaybackUrlResponse {
+  assetId: string;
+  r2Key: string;
+  downloadUrl: string;
+  playbackUrl: string;
+  expiresIn: number;
+  expiresInSeconds?: number;
+  name?: string;
+  mimeType?: string;
+  kind?: AssetKind;
+  metadata?: MediaOutputMetadata & {
+    sizeBytes?: number;
+    mimeType?: string;
+    kind?: AssetKind;
+  };
 }
 
 export interface NormalizedAssetDto {

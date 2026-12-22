@@ -1,4 +1,5 @@
 import stageVideoImg from '@/assets/stage-video.jpg';
+import type { MediaOutputMetadata } from '@/lib/createTimelineTypes';
 
 export interface StudioVoice {
   id: string;
@@ -15,13 +16,18 @@ export interface StudioRender {
   title: string;
   voiceName: string;
   mode: 'TTS' | 'Clone' | 'Convert';
+  /** Measured duration in seconds (0 when pending; never a hardcoded estimate). */
   durationSec: number;
+  measuredDurationSec?: number | null;
+  durationPending?: boolean;
   format: 'WAV 48kHz' | 'MP3 320k';
   createdAt: string;
   scriptText?: string;
   audioUrl?: string | null;
   r2Key?: string | null;
+  outputR2Key?: string | null;
   assetId?: string | null;
+  outputMetadata?: MediaOutputMetadata | null;
   bars: number[];
 }
 
@@ -29,13 +35,16 @@ export interface VisualRender {
   id: string;
   title: string;
   scope: 'face' | 'body';
-  durationSec: number;
-  resolution: '1080p' | '4K';
+  durationSec: number | null;
+  durationPending?: boolean;
+  resolution: '720p' | '1080p' | '4K';
   createdAt: string;
   thumbnailUrl: string;
   videoUrl?: string | null;
   r2Key?: string | null;
+  outputR2Key?: string | null;
   assetId?: string | null;
+  outputMetadata?: MediaOutputMetadata | null;
 }
 
 export interface OnboardingProfile {
@@ -93,8 +102,9 @@ export const INITIAL_VISUAL_RENDERS: VisualRender[] = [
     id: 'visual-1',
     title: 'Gallery_Performance_Face',
     scope: 'face',
-    durationSec: 16,
-    resolution: '1080p',
+    durationSec: null,
+    durationPending: true,
+    resolution: '720p',
     createdAt: 'Sample',
     thumbnailUrl: stageVideoImg,
     videoUrl: null,

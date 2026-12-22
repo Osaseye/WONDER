@@ -69,8 +69,10 @@ import {
   StudioRealtimeAudioMixer,
 } from '@/lib/createMediaEngine';
 import {
+  consumeHandoffOnce,
   mergeAdjacentSegments,
   resolveV1MasterVolume,
+  serializeDraftToExportRequest,
   validateExportTimeline,
   type ActiveTrack,
   type AspectMode,
@@ -79,13 +81,16 @@ import {
   type CaptionCue,
   type CaptionStylePreset,
   type ColorLookPreset,
-  type ExportTimelineEdl,
+  type DerivedResultRef,
+  type OpenInCreateHandoff,
   type PipCorner,
   type PipPlacement,
   type SeamTransitionType,
+  type ShotDialogueBinding,
   type V2LayoutMode,
   type VideoSegmentSpec,
 } from '@/lib/createTimelineTypes';
+import { getScopedStorageKey } from '@/lib/accountStorage';
 import stageVideoImg from '@/assets/stage-video.jpg';
 import faceMorphA from '@/assets/face-morph-a.jpg';
 import faceMorphB from '@/assets/face-morph-b.jpg';
@@ -225,6 +230,8 @@ interface CreateStudioWorkspaceProps {
   visualRenders: VisualRender[];
   onSpendTokens?: (cost: number, actionLabel: string) => boolean;
   onRefundTokens?: (cost: number, reason: string) => void;
+  pendingHandoff?: OpenInCreateHandoff | null;
+  onHandoffConsumed?: (handoffId: string) => void;
 }
 
 const STEP_DEG = 14;
@@ -506,6 +513,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   visualRenders,
   onSpendTokens,
   onRefundTokens,
+  pendingHandoff,
+  onHandoffConsumed,
 }) => {
   const reduce = useReducedMotion();
   const [aspect, setAspect] = useState<AspectMode>('16:9');
@@ -635,6 +644,43 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   const [editingDraftTitle, setEditingDraftTitle] = useState('');
   const [hasLoadedLibraryMedia, setHasLoadedLibraryMedia] = useState<boolean>(false);
   const [loadingLibraryMedia, setLoadingLibraryMedia] = useState<boolean>(false);
+  const [shotDialogue, setShotDialogue] = useState<ShotDialogueBinding[]>([]);
+  const [derivedResults, setDerivedResults] = useState<DerivedResultRef[]>([]);
+  const [handoffPrompt, setHandoffPrompt] = useState<OpenInCreateHandoff | null>(null);
+  const consumedHandoffsRef = useRef<string[]>([]);
+  const addVideoSegmentRef = useRef<
+    | ((
+        v: VisualRender,
+        mode: 'append' | 'stack',
+        explicitSegId?: string,
+        silent?: boolean,
+        insertAtSec?: number
+      ) => string)
+    | null
+  >(null);
+  const addAudioSegmentRef = useRef<
+    | ((
+        a: StudioRender,
+        mode: 'stack' | 'append',
+        explicitSegId?: string,
+        silent?: boolean,
+        insertAtSec?: number
+      ) => string)
+    | null
+  >(null);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(getScopedStorageKey('wonder_consumed_handoffs_v1'));
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        consumedHandoffsRef.current = parsed.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      // Ignore storage read failure gracefully
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -664,6 +710,15 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 day: 'numeric',
               })
             : 'Saved';
+          const outAssetId = job.outputAssetId ?? job.output_asset_id ?? null;
+          const outR2Key = job.outputR2Key ?? job.output_r2_key ?? null;
+          const outMeta = job.outputMetadata ?? job.output_metadata ?? null;
+          const measuredDur =
+            typeof outMeta?.durationSec === 'number' &&
+            Number.isFinite(outMeta.durationSec) &&
+            outMeta.durationSec > 0
+              ? outMeta.durationSec
+              : null;
 
           if (job.type === 'voice_tts' || job.type === 'voice_convert') {
             const defaultLabel =
@@ -671,14 +726,20 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
             nextVoices.push({
               id: job.id,
               title: customTitle || defaultLabel,
-              voiceName: defaultLabel,
+              voiceName: outMeta?.actualSpeaker || defaultLabel,
               mode: job.type === 'voice_convert' ? 'Convert' : 'TTS',
-              durationSec: 15,
+              durationSec: measuredDur ?? 0,
+              measuredDurationSec: measuredDur,
+              durationPending: measuredDur === null,
               format: outUrl.toLowerCase().includes('.mp3')
                 ? 'MP3 320k'
                 : 'WAV 48kHz',
               createdAt: createdLabel,
               audioUrl: outUrl,
+              r2Key: outR2Key,
+              outputR2Key: outR2Key,
+              assetId: outAssetId,
+              outputMetadata: outMeta,
               bars: Array.from({ length: 24 }, (_, idx) =>
                 Math.round(30 + ((idx * 31 + 17) % 62))
               ),
@@ -697,15 +758,27 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                   : job.type === 'create_mouth_sync'
                     ? 'AI Mouth-Sync'
                     : 'Create Export';
+            const outHeight = typeof outMeta?.height === 'number' ? outMeta.height : null;
+            const measuredRes: '720p' | '1080p' | '4K' =
+              outHeight && outHeight >= 2000
+                ? '4K'
+                : outHeight && outHeight >= 1000
+                  ? '1080p'
+                  : '720p';
             nextVisuals.push({
               id: job.id,
               title: customTitle || defaultVideoLabel,
               scope: job.type === 'visual_body' ? 'body' : 'face',
-              durationSec: 12,
-              resolution: '1080p',
+              durationSec: measuredDur,
+              durationPending: measuredDur === null,
+              resolution: measuredRes,
               createdAt: createdLabel,
               thumbnailUrl: stageVideoImg,
               videoUrl: outUrl,
+              r2Key: outR2Key,
+              outputR2Key: outR2Key,
+              assetId: outAssetId,
+              outputMetadata: outMeta,
             });
           }
         }
@@ -1028,11 +1101,17 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
   ]);
 
   // Hardware-synced Real-Time Playhead Clock (throttled React commits so <video>/<audio> decode at full native FPS)
+  const isAudioOnlyPlayback = activeTrack === 'audio' || activeTrack === 'audio2';
   const activeV1MatchRef = useRef(activeV1Match);
+  const isAudioOnlyPlaybackRef = useRef(isAudioOnlyPlayback);
 
   useEffect(() => {
     activeV1MatchRef.current = activeV1Match;
   }, [activeV1Match]);
+
+  useEffect(() => {
+    isAudioOnlyPlaybackRef.current = isAudioOnlyPlayback;
+  }, [isAudioOnlyPlayback]);
 
   useEffect(() => {
     if (!playing || totalDurationSec <= 0) return;
@@ -1048,6 +1127,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       const vid = videoElRef.current;
       const match = activeV1MatchRef.current;
       if (
+        !isAudioOnlyPlaybackRef.current &&
         vid &&
         !vid.paused &&
         !vid.seeking &&
@@ -1095,9 +1175,18 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     const v1SegId = activeV1Match?.segment.segmentId ?? null;
     const v1Rate = activeV1Match?.segment.playbackRate;
     const v1SrcTime = activeV1Match?.sourceTimeSec ?? 0;
-    const shouldPlayV1 = playing && clampedTimeSec < v1EndSec;
+    const shouldPlayV1 = playing && !isAudioOnlyPlayback && clampedTimeSec < v1EndSec;
+    const shouldPlayV2 = playing && !isAudioOnlyPlayback;
 
-    syncStudioVideoElement(vid1, v1Url, v1SegId, v1Rate, v1SrcTime, shouldPlayV1, false);
+    syncStudioVideoElement(
+      vid1,
+      v1Url,
+      v1SegId,
+      v1Rate,
+      v1SrcTime,
+      shouldPlayV1,
+      isAudioOnlyPlayback || v1Muted
+    );
     syncStudioVideoElement(
       blurVideoElRef.current,
       canvasFitMode === 'blur' ? v1Url : null,
@@ -1114,31 +1203,38 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     const v2Rate = activeV2Match?.segment.playbackRate;
     const v2SrcTime = activeV2Match?.sourceTimeSec ?? 0;
 
-    syncStudioVideoElement(vid2, v2Url, v2SegId, v2Rate, v2SrcTime, playing, true);
+    syncStudioVideoElement(vid2, v2Url, v2SegId, v2Rate, v2SrcTime, shouldPlayV2, true);
     syncStudioVideoElement(
       v2BlurVideoElRef.current,
       canvasFitMode === 'blur' ? v2Url : null,
       v2SegId,
       v2Rate,
       v2SrcTime,
-      playing,
+      shouldPlayV2,
       true
     );
+
+    const mixerA1Master = activeTrack === 'audio2' ? 0 : a1MasterVolume;
+    const mixerA2Master = activeTrack === 'audio' ? 0 : a2MasterVolume;
+    const mixerAutoDuck = isAudioOnlyPlayback ? false : autoDuckA2;
+    const mixerV1Muted = isAudioOnlyPlayback ? true : v1Muted;
 
     audioMixerRef.current?.sync({
       playing,
       timeSec: clampedTimeSec,
       a1Segments,
       a2Segments,
-      a1MasterVolume,
-      a2MasterVolume,
-      autoDuckA2,
+      a1MasterVolume: mixerA1Master,
+      a2MasterVolume: mixerA2Master,
+      autoDuckA2: mixerAutoDuck,
       v1VideoElement: vid1,
       v1MasterVolume,
-      v1Muted,
+      v1Muted: mixerV1Muted,
     });
   }, [
     playing,
+    activeTrack,
+    isAudioOnlyPlayback,
     clampedTimeSec,
     v1EndSec,
     canvasFitMode,
@@ -1494,12 +1590,12 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       segmentId: newSegId,
       color: newColor,
       trimIn: splitSourceSec,
+      timelineStartSec: Number((seg.timelineStartSec + offsetInClip).toFixed(4)),
     };
 
+    // Preserve intentional timeline gaps/offsets on audio lanes when splitting
     setter((prev) =>
-      computeMagneticTrackLayout(
-        prev.flatMap((s) => (s.segmentId === seg.segmentId ? [leftSeg, rightSeg] : [s]))
-      )
+      prev.flatMap((s) => (s.segmentId === seg.segmentId ? [leftSeg, rightSeg] : [s]))
     );
     toast.success(`Split audio at ${formatMonoTimestamp(splitTimeSec)}`);
   };
@@ -1650,19 +1746,19 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     const applyDelete = <
       T extends { segmentId: string; trimIn: number; trimOut: number; timelineStartSec: number },
     >(
-      list: T[]
+      list: T[],
+      preserveGaps = false
     ): T[] => {
       const seg = list.find((s) => s.segmentId === targetTile.segmentId);
       if (!seg) return list;
       const dur = seg.trimOut - seg.trimIn;
 
       if (wholeClip || dur <= 1.35) {
-        return computeMagneticTrackLayout(
-          list.filter((s) => s.segmentId !== seg.segmentId)
-        );
+        const filtered = list.filter((s) => s.segmentId !== seg.segmentId);
+        return preserveGaps ? filtered : computeMagneticTrackLayout(filtered);
       }
 
-      // Shorten by 1.0s from whichever edge is closer, magnetically rippling subsequent clips!
+      // Shorten by 1.0s from whichever edge is closer, keeping audio gaps intact when requested
       const relMid =
         (targetTile.startSec + targetTile.endSec) * 0.5 - seg.timelineStartSec;
       const trimFromStart = relMid < dur * 0.35;
@@ -1672,23 +1768,23 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
           ? { ...s, trimIn: Number(Math.min(s.trimOut - 0.5, s.trimIn + 1).toFixed(2)) }
           : { ...s, trimOut: Number(Math.max(s.trimIn + 0.5, s.trimOut - 1).toFixed(2)) };
       });
-      return computeMagneticTrackLayout(updated);
+      return preserveGaps ? updated : computeMagneticTrackLayout(updated);
     };
 
     pushHistory();
     if (track === 'video') {
-      setV1Segments(applyDelete);
+      setV1Segments((prev) => applyDelete(prev, false));
     } else if (track === 'video2') {
       setV2Segments((prev) => {
-        const next = applyDelete(prev);
+        const next = applyDelete(prev, false);
         if (next.length === 0) setActiveTrack('video');
         return next;
       });
     } else if (track === 'audio') {
-      setA1Segments(applyDelete);
+      setA1Segments((prev) => applyDelete(prev, true));
     } else {
       setA2Segments((prev) => {
-        const next = applyDelete(prev);
+        const next = applyDelete(prev, true);
         if (next.length === 0) setActiveTrack('audio');
         return next;
       });
@@ -2082,6 +2178,13 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       toast('Add a clip first to trim');
       return;
     }
+    const targetSeg = segs.find((s) => s.segmentId === resolvedId);
+    if (targetSeg?.durationPending) {
+      toast.error('Duration still measuring', {
+        description: `Wait for "${targetSeg.title}" duration metadata to resolve before trimming.`,
+      });
+      return;
+    }
     setPlaying(false);
     trimHistoryPushedRef.current = false;
     setTrimTarget({ track, segmentId: resolvedId });
@@ -2165,12 +2268,16 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     v: VisualRender,
     mode: 'append' | 'stack',
     explicitSegId?: string,
-    silent = false
+    silent = false,
+    insertAtSec?: number
   ): string => {
     pushHistory();
     const segId = explicitSegId ?? `vseg-${idCounterRef.current++}`;
     const color = CLIP_COLORS[videoColorIdxRef.current++ % CLIP_COLORS.length];
-    const initialDur = Math.max(1, v.durationSec || 6);
+    const hasMeasuredDur =
+      typeof v.durationSec === 'number' && Number.isFinite(v.durationSec) && v.durationSec > 0;
+    const isPendingDur = Boolean(v.durationPending) || !hasMeasuredDur;
+    const initialDur = hasMeasuredDur ? Math.max(0.5, v.durationSec!) : 1;
     const displayTitle = formatHumanMediaName(v.title, 'Video Clip');
 
     const newSeg: VideoSegmentSpec = {
@@ -2178,12 +2285,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       title: displayTitle,
       color,
       sourceUrl: v.videoUrl ?? null,
-      r2Key: v.r2Key ?? null,
+      r2Key: v.r2Key ?? v.outputR2Key ?? null,
       assetId: v.assetId ?? null,
       sourceDurationSec: initialDur,
+      durationPending: isPendingDur,
+      outputMetadata: v.outputMetadata ?? null,
       trimIn: 0,
       trimOut: initialDur,
-      timelineStartSec: 0,
+      timelineStartSec: typeof insertAtSec === 'number' ? Math.max(0, insertAtSec) : 0,
       layoutMode: v2LayoutMode,
       thumbnails: buildInitialThumbnails(v, Math.max(6, Math.round(initialDur)), idCounterRef.current),
     };
@@ -2257,6 +2366,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                 return {
                   ...seg,
                   sourceDurationSec: safeDur,
+                  durationPending: false,
                   trimOut: wasUntrimmed
                     ? safeDur
                     : Math.min(safeDur, Math.max(seg.trimIn + 0.5, seg.trimOut)),
@@ -2277,12 +2387,20 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     a: StudioRender,
     mode: 'stack' | 'append',
     explicitSegId?: string,
-    silent = false
+    silent = false,
+    insertAtSec?: number
   ): string => {
     pushHistory();
     const segId = explicitSegId ?? `aseg-${idCounterRef.current++}`;
     const color = CLIP_COLORS[audioColorIdxRef.current++ % CLIP_COLORS.length];
-    const initialDur = Math.max(1, a.durationSec || 6);
+    const measuredAudioDur =
+      typeof a.measuredDurationSec === 'number' && a.measuredDurationSec > 0
+        ? a.measuredDurationSec
+        : typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec > 0
+          ? a.durationSec
+          : null;
+    const isPendingDur = Boolean(a.durationPending) || measuredAudioDur === null;
+    const initialDur = measuredAudioDur !== null ? Math.max(0.5, measuredAudioDur) : 1;
     const targetIsA2 = mode === 'stack' && a1Segments.length > 0;
     const displayTitle = formatHumanMediaName(a.title, 'Audio Clip');
 
@@ -2291,12 +2409,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       title: displayTitle,
       color,
       sourceUrl: a.audioUrl ?? null,
-      r2Key: a.r2Key ?? null,
+      r2Key: a.r2Key ?? a.outputR2Key ?? null,
       assetId: a.assetId ?? null,
       sourceDurationSec: initialDur,
+      durationPending: isPendingDur,
+      outputMetadata: a.outputMetadata ?? null,
       trimIn: 0,
       trimOut: initialDur,
-      timelineStartSec: 0,
+      timelineStartSec: typeof insertAtSec === 'number' ? Math.max(0, insertAtSec) : 0,
       volume: 1,
       muted: false,
       duckUnderA1: targetIsA2,
@@ -2304,10 +2424,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     };
 
     if (targetIsA2) {
-      const startBefore = getTrackEndSec(a2Segments);
-      setA2Segments((prev) => computeMagneticTrackLayout([...prev, newSeg]));
+      const targetStart =
+        typeof insertAtSec === 'number' ? Math.max(0, insertAtSec) : clampedTimeSec;
+      setA2Segments((prev) => placeAudioSegmentAtTime(prev, newSeg, targetStart));
       setActiveTrack('audio2');
-      setPlayheadSec(startBefore);
+      setPlayheadSec(targetStart);
       if (!silent) {
         toast.success('Stacked audio on A2 (Auto-Duck ready)');
       }
@@ -2324,27 +2445,26 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setMouthSynced(false);
     setMediaOpen(false);
 
-    // Decode REAL speech/music waveform peaks & exact duration asynchronously
+    // Decode REAL speech/music waveform peaks & exact duration asynchronously (preserve manual gaps/offsets)
     if (a.audioUrl) {
       const srcUrl = a.audioUrl;
       void extractAudioWaveformAndDuration(srcUrl, 64).then(({ durationSec, peaks }) => {
         const safeDur = Math.max(0.5, durationSec);
         const updater = (prev: AudioSegmentSpec[]) =>
-          computeMagneticTrackLayout(
-            prev.map((seg) => {
-              if (seg.segmentId !== segId) return seg;
-              const wasUntrimmed =
-                seg.trimIn === 0 && Math.abs(seg.trimOut - seg.sourceDurationSec) < 0.1;
-              return {
-                ...seg,
-                sourceDurationSec: safeDur,
-                trimOut: wasUntrimmed
-                  ? safeDur
-                  : Math.min(safeDur, Math.max(seg.trimIn + 0.5, seg.trimOut)),
-                waveformPeaks: peaks.length > 0 ? peaks : seg.waveformPeaks,
-              };
-            })
-          );
+          prev.map((seg) => {
+            if (seg.segmentId !== segId) return seg;
+            const wasUntrimmed =
+              seg.trimIn === 0 && Math.abs(seg.trimOut - seg.sourceDurationSec) < 0.1;
+            return {
+              ...seg,
+              sourceDurationSec: safeDur,
+              durationPending: false,
+              trimOut: wasUntrimmed
+                ? safeDur
+                : Math.min(safeDur, Math.max(seg.trimIn + 0.5, seg.trimOut)),
+              waveformPeaks: peaks.length > 0 ? peaks : seg.waveformPeaks,
+            };
+          });
         if (targetIsA2) setA2Segments(updater);
         else setA1Segments(updater);
       });
@@ -2578,6 +2698,183 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     };
   };
 
+  const persistConsumedHandoffId = useCallback((handoffId: string) => {
+    if (!handoffId || consumedHandoffsRef.current.includes(handoffId)) return;
+    const next = [...consumedHandoffsRef.current, handoffId].slice(-100);
+    consumedHandoffsRef.current = next;
+    try {
+      window.localStorage.setItem(
+        getScopedStorageKey('wonder_consumed_handoffs_v1'),
+        JSON.stringify(next)
+      );
+    } catch {
+      // Ignore storage quota failure gracefully
+    }
+  }, []);
+
+  const refreshPlaybackUrlForAsset = useCallback(async (assetId: string): Promise<string | null> => {
+    if (!assetId) return null;
+    try {
+      const refreshed = await wonderApi.getAssetPlaybackUrl(assetId);
+      const nextUrl = refreshed.playbackUrl || refreshed.downloadUrl || null;
+      if (!nextUrl) return null;
+      setV1Segments((prev) =>
+        prev.map((s) =>
+          s.assetId === assetId
+            ? {
+                ...s,
+                sourceUrl: nextUrl,
+                r2Key: refreshed.r2Key || s.r2Key,
+                ...(typeof refreshed.metadata?.durationSec === 'number' &&
+                refreshed.metadata.durationSec > 0
+                  ? { sourceDurationSec: refreshed.metadata.durationSec, durationPending: false }
+                  : {}),
+              }
+            : s
+        )
+      );
+      setV2Segments((prev) =>
+        prev.map((s) =>
+          s.assetId === assetId
+            ? { ...s, sourceUrl: nextUrl, r2Key: refreshed.r2Key || s.r2Key }
+            : s
+        )
+      );
+      setA1Segments((prev) =>
+        prev.map((s) =>
+          s.assetId === assetId
+            ? { ...s, sourceUrl: nextUrl, r2Key: refreshed.r2Key || s.r2Key }
+            : s
+        )
+      );
+      setA2Segments((prev) =>
+        prev.map((s) =>
+          s.assetId === assetId
+            ? { ...s, sourceUrl: nextUrl, r2Key: refreshed.r2Key || s.r2Key }
+            : s
+        )
+      );
+      return nextUrl;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const applyHandoffPlacement = useCallback(
+    async (handoff: OpenInCreateHandoff, placement: 'playhead' | 'append') => {
+      setHandoffPrompt(null);
+      let resolvedUrl = handoff.playbackUrl ?? null;
+      let resolvedR2Key = handoff.r2Key ?? null;
+      let resolvedDur =
+        typeof handoff.durationSec === 'number' && handoff.durationSec > 0
+          ? handoff.durationSec
+          : null;
+      let resolvedPending = Boolean(handoff.durationPending) || resolvedDur === null;
+
+      if (!resolvedUrl && handoff.assetId) {
+        try {
+          const fresh = await wonderApi.getAssetPlaybackUrl(handoff.assetId);
+          resolvedUrl = fresh.playbackUrl || fresh.downloadUrl || null;
+          resolvedR2Key = resolvedR2Key || fresh.r2Key || null;
+          if (
+            resolvedDur === null &&
+            typeof fresh.metadata?.durationSec === 'number' &&
+            fresh.metadata.durationSec > 0
+          ) {
+            resolvedDur = fresh.metadata.durationSec;
+            resolvedPending = false;
+          }
+        } catch {
+          // Keep handoff durable via assetId even if playback refresh fails offline
+        }
+      }
+
+      const insertAtSec =
+        placement === 'playhead' ? Math.max(0, Number(playheadSec.toFixed(2))) : undefined;
+      if (handoff.kind === 'video') {
+        addVideoSegmentRef.current?.(
+          {
+            id: handoff.assetId,
+            title: handoff.title,
+            scope: 'face',
+            durationSec: resolvedDur,
+            durationPending: resolvedPending,
+            resolution:
+              handoff.outputMetadata?.height && handoff.outputMetadata.height >= 2000
+                ? '4K'
+                : handoff.outputMetadata?.height && handoff.outputMetadata.height >= 1000
+                  ? '1080p'
+                  : '720p',
+            createdAt: 'Imported',
+            thumbnailUrl: handoff.thumbnailUrl || stageVideoImg,
+            videoUrl: resolvedUrl,
+            r2Key: resolvedR2Key,
+            outputR2Key: resolvedR2Key,
+            assetId: handoff.assetId,
+            outputMetadata: handoff.outputMetadata ?? null,
+          },
+          'append',
+          undefined,
+          false,
+          insertAtSec
+        );
+      } else {
+        addAudioSegmentRef.current?.(
+          {
+            id: handoff.assetId,
+            title: handoff.title,
+            voiceName: handoff.outputMetadata?.actualSpeaker || 'Voice',
+            mode: 'TTS',
+            durationSec: resolvedDur ?? 0,
+            measuredDurationSec: resolvedDur,
+            durationPending: resolvedPending,
+            format: handoff.title.toLowerCase().includes('.mp3') ? 'MP3 320k' : 'WAV 48kHz',
+            createdAt: 'Imported',
+            audioUrl: resolvedUrl,
+            r2Key: resolvedR2Key,
+            outputR2Key: resolvedR2Key,
+            assetId: handoff.assetId,
+            outputMetadata: handoff.outputMetadata ?? null,
+            bars: Array.from({ length: 24 }, (_, idx) =>
+              Math.round(30 + ((idx * 31 + 17) % 62))
+            ),
+          },
+          'append',
+          undefined,
+          false,
+          insertAtSec
+        );
+      }
+      toast.success(
+        placement === 'playhead'
+          ? `Inserted "${handoff.title}" at playhead`
+          : `Appended "${handoff.title}" to timeline`
+      );
+    },
+    [playheadSec]
+  );
+
+  // One-shot exact-asset Open in Create handoff: consume each handoffId exactly once across remounts
+  useEffect(() => {
+    addVideoSegmentRef.current = addVideoSegment;
+    addAudioSegmentRef.current = addAudioSegment;
+  });
+  useEffect(() => {
+    if (!pendingHandoff) return;
+    const result = consumeHandoffOnce(pendingHandoff, consumedHandoffsRef.current);
+    if (!result.consumed || !result.handoff) return;
+    persistConsumedHandoffId(result.handoff.handoffId);
+    onHandoffConsumed?.(result.handoff.handoffId);
+    if (result.handoff.placement === 'playhead' || result.handoff.placement === 'append') {
+      void applyHandoffPlacement(result.handoff, result.handoff.placement);
+    } else {
+      setHandoffPrompt(result.handoff);
+    }
+  }, [pendingHandoff, persistConsumedHandoffId, onHandoffConsumed, applyHandoffPlacement]);
+
+  // Helper kept referenced for expired media recovery
+  void refreshPlaybackUrlForAsset;
+
   const handleSaveDraft = (explicitTitle?: string) => {
     const cleanTitle = (explicitTitle ?? projectTitle).trim() || 'Untitled Project';
     const draftId = currentDraftId ?? createDraftId();
@@ -2619,6 +2916,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
       a2MasterVolume,
       autoDuckA2,
       mouthSynced,
+      draftVersion: 2,
+      projectFps: 30,
+      shotDialogue,
+      derivedResults,
+      consumedHandoffIds: consumedHandoffsRef.current,
       durationSec: totalDurationSec,
       clipCount: totalClips,
       thumbnailUrl: firstThumb,
@@ -2667,6 +2969,14 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setA2MasterVolume(typeof draft.a2MasterVolume === 'number' ? draft.a2MasterVolume : 0.6);
     setAutoDuckA2(draft.autoDuckA2 !== false);
     setMouthSynced(Boolean(draft.mouthSynced));
+    setShotDialogue(Array.isArray(draft.shotDialogue) ? draft.shotDialogue : []);
+    setDerivedResults(Array.isArray(draft.derivedResults) ? draft.derivedResults : []);
+    if (Array.isArray(draft.consumedHandoffIds)) {
+      const mergedIds = Array.from(
+        new Set([...consumedHandoffsRef.current, ...draft.consumedHandoffIds])
+      ).slice(-100);
+      consumedHandoffsRef.current = mergedIds;
+    }
     setProjectTitle(draft.title || 'Untitled Project');
     setCurrentDraftId(draft.id);
     setSaveStatus(draft.cloudProjectId ? 'synced' : 'saved');
@@ -2714,6 +3024,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     setCaptions([]);
     setBurnCaptions(false);
     setMouthSynced(false);
+    setShotDialogue([]);
+    setDerivedResults([]);
     setCurrentDraftId(null);
     setSaveStatus('idle');
     setProjectTitle('Untitled Project');
@@ -2766,6 +3078,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
         a2MasterVolume,
         autoDuckA2,
         mouthSynced,
+        draftVersion: 2,
+        projectFps: 30,
+        shotDialogue,
+        derivedResults,
+        consumedHandoffIds: consumedHandoffsRef.current,
         durationSec: totalDurationSec,
         clipCount: totalClips,
         thumbnailUrl: firstThumb,
@@ -2807,6 +3124,8 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     a2MasterVolume,
     autoDuckA2,
     mouthSynced,
+    shotDialogue,
+    derivedResults,
     totalDurationSec,
   ]);
 
@@ -3118,6 +3437,20 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
     try {
       const latest = await flushPendingUploads();
 
+      // M2 duration safety: block export while any required clip still has unknown/pending duration
+      const pendingDurationSeg = [
+        ...latest.v1,
+        ...latest.v2,
+        ...latest.a1.filter((s) => !s.muted),
+        ...latest.a2.filter((s) => !s.muted),
+      ].find((seg) => seg.durationPending);
+      if (pendingDurationSeg) {
+        toast.error('Clip duration still pending', {
+          description: `"${pendingDurationSeg.title}" does not have a measured duration yet. Wait for probing to finish or remove it before exporting.`,
+        });
+        return;
+      }
+
       // Pre-dispatch validation (C03, C05): validate every required segment BEFORE filtering or charging.
       const validation = validateExportTimeline(
         {
@@ -3162,70 +3495,30 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
 
         const projectId = await ensureProjectId();
 
-        const mapV = (seg: VideoSegmentSpec): Omit<VideoSegmentSpec, 'thumbnails'> => ({
-          segmentId: seg.segmentId,
-          title: seg.title,
-          color: seg.color,
-          sourceUrl: isRemoteHttpUrl(seg.sourceUrl) ? seg.sourceUrl : null,
-          r2Key: seg.r2Key ?? null,
-          assetId: seg.assetId ?? null,
-          sourceDurationSec: seg.sourceDurationSec,
-          trimIn: seg.trimIn,
-          trimOut: seg.trimOut,
-          timelineStartSec: seg.timelineStartSec,
-          layoutMode: v2LayoutMode,
-          transitionIn: seg.transitionIn ?? 'none',
-          transitionDurationSec: seg.transitionDurationSec ?? 0.4,
-          playbackRate: clampPlaybackRate(seg.playbackRate),
-          panY: seg.panY ?? 50,
-          zoom: seg.zoom ?? 1,
-          fadeInSec: seg.fadeInSec ?? 0,
-          fadeOutSec: seg.fadeOutSec ?? 0,
-          colorLook: seg.colorLook ?? 'none',
-          linkedAudioSegId: seg.linkedAudioSegId ?? null,
-          ...(seg.isFreezeFrame ? { isFreezeFrame: true } : {}),
-        });
-
-        const mapA = (
-          seg: AudioSegmentSpec,
-          masterVol: number,
-          isA2: boolean
-        ): Omit<AudioSegmentSpec, 'waveformPeaks'> => ({
-          segmentId: seg.segmentId,
-          title: seg.title,
-          color: seg.color,
-          sourceUrl: isRemoteHttpUrl(seg.sourceUrl) ? seg.sourceUrl : null,
-          r2Key: seg.r2Key ?? null,
-          assetId: seg.assetId ?? null,
-          sourceDurationSec: seg.sourceDurationSec,
-          trimIn: seg.trimIn,
-          trimOut: seg.trimOut,
-          timelineStartSec: seg.timelineStartSec,
-          volume: Number(Math.max(0, Math.min(2, seg.volume * masterVol)).toFixed(3)),
-          muted: Boolean(seg.muted),
-          duckUnderA1: isA2 ? autoDuckA2 : false,
-          fadeInSec: seg.fadeInSec ?? 0,
-          fadeOutSec: seg.fadeOutSec ?? 0,
-          playbackRate: clampPlaybackRate(seg.playbackRate),
-        });
-
-        const edl: ExportTimelineEdl = {
+        const edl = serializeDraftToExportRequest({
           aspectRatio: aspect,
           resolution,
+          projectFps: 30,
           v2LayoutMode,
           pipPlacement,
           canvasFitMode,
           captionStyle,
           captionPosY,
-          v1Segments: (cloudV1.length > 0 ? cloudV1 : cloudV2).map(mapV),
-          v2Segments: cloudV1.length > 0 ? cloudV2.map(mapV) : [],
-          a1Segments: cloudA1.map((s) => mapA(s, a1MasterVolume, false)),
-          a2Segments: cloudA2.map((s) => mapA(s, a2MasterVolume, true)),
-          burnCaptions: burnCaptions && captions.length > 0,
-          captions: burnCaptions ? captions : [],
-          muteV1Audio: v1Muted || v1MasterVolume <= 0,
-          v1MasterVolume: v1Muted ? 0 : Number(v1MasterVolume.toFixed(3)),
-        };
+          captionPosition: captionPosY,
+          v1Segments: cloudV1.length > 0 ? cloudV1 : cloudV2,
+          v2Segments: cloudV1.length > 0 ? cloudV2 : [],
+          a1Segments: cloudA1,
+          a2Segments: cloudA2,
+          burnCaptions,
+          captions,
+          v1Muted,
+          v1MasterVolume,
+          a1MasterVolume,
+          a2MasterVolume,
+          autoDuckA2,
+          shotDialogue,
+          derivedResults,
+        });
 
         const { job } = await wonderApi.requestProjectExport(projectId, edl);
         dispatched = true;
@@ -3516,7 +3809,7 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               ref={videoElRef}
               src={v1VideoSrc}
               playsInline
-              muted={!playing || v1Muted}
+              muted={!playing || v1Muted || isAudioOnlyPlayback}
               style={v1MediaStyle}
               className={
                 canvasFitMode === 'blur'
@@ -6568,7 +6861,10 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                         {v.title}
                       </div>
                       <div className="text-[11px] text-ink-secondary">
-                        {v.scope === 'body' ? 'Full Body' : 'Face'} · {v.resolution}
+                        {v.scope === 'body' ? 'Full Body' : 'Face'} · {v.resolution} ·{' '}
+                        {v.durationPending || v.durationSec === null
+                          ? 'Duration pending'
+                          : `${v.durationSec.toFixed(1)}s`}
                       </div>
                     </div>
                   </div>
@@ -6616,7 +6912,11 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
                       {a.title}
                     </div>
                     <div className="text-[11px] text-ink-secondary">
-                      {a.voiceName} · {a.createdAt}
+                      {a.voiceName} ·{' '}
+                      {a.durationPending
+                        ? 'Duration pending'
+                        : `${(a.measuredDurationSec ?? a.durationSec).toFixed(1)}s`}{' '}
+                      · {a.createdAt}
                     </div>
                   </div>
 
@@ -6655,6 +6955,44 @@ export const CreateStudioWorkspace: React.FC<CreateStudioWorkspaceProps> = ({
               )}
           </div>
         </div>
+      </StudioModalSheet>
+
+      {/* ONE-SHOT OPEN IN CREATE HANDOFF PLACEMENT CHOICE */}
+      <StudioModalSheet
+        open={Boolean(handoffPrompt)}
+        onClose={() => setHandoffPrompt(null)}
+        ariaLabel="Add asset to timeline"
+        maxWidthClass="sm:max-w-sm"
+        zIndexClass="z-50"
+      >
+        {handoffPrompt && (
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-ink">Open in Create</h3>
+              <p className="text-xs text-ink-secondary">
+                Choose where to place{' '}
+                <span className="font-semibold text-ink">{handoffPrompt.title}</span>. Your existing
+                timeline edits are preserved and undoable.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void applyHandoffPlacement(handoffPrompt, 'playhead')}
+                className="flex-1 px-3 py-2 rounded-full bg-ink text-white text-xs font-semibold hover:bg-accent-hover transition-colors"
+              >
+                Insert at Playhead
+              </button>
+              <button
+                type="button"
+                onClick={() => void applyHandoffPlacement(handoffPrompt, 'append')}
+                className="flex-1 px-3 py-2 rounded-full border border-line-strong text-ink text-xs font-semibold hover:border-ink transition-colors"
+              >
+                Append to End
+              </button>
+            </div>
+          </div>
+        )}
       </StudioModalSheet>
 
       {/* PROJECT NAME & SAVED DRAFTS SHEET */}
