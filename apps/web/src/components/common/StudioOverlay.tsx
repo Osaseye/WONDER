@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 
 const STUDIO_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -121,7 +122,7 @@ export const StudioModalSheet: React.FC<StudioModalSheetProps> = ({
       ? { opacity: 0.85, y: '100%' }
       : { opacity: 0, y: 12, scale: 0.975 };
 
-  return (
+  const content = (
     <AnimatePresence>
       {open && (
         <div
@@ -161,6 +162,8 @@ export const StudioModalSheet: React.FC<StudioModalSheetProps> = ({
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
 interface StudioSlideDrawerProps {
@@ -184,7 +187,7 @@ export const StudioSlideDrawer: React.FC<StudioSlideDrawerProps> = ({
 
   useDialogFocusTrap(open, drawerRef, onClose);
 
-  return (
+  const content = (
     <AnimatePresence>
       {open && (
         <div
@@ -220,4 +223,6 @@ export const StudioSlideDrawer: React.FC<StudioSlideDrawerProps> = ({
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

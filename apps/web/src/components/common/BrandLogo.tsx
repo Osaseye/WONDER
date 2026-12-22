@@ -31,7 +31,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   const starGradId = `wonder-star-${idSuffix}`;
 
   return (
-    <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
+    <span
+      translate="no"
+      className={`notranslate inline-flex items-center gap-2.5 select-none ${className}`}
+    >
       {/* Authentic WONDER split-wing W + 4-point star mark */}
       <svg
         viewBox="0 0 36 30"
@@ -78,11 +81,13 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
       {/* Sharp geometric wordmark with signature stemless E */}
       <span
-        className={`${textSizes[size]} font-display ${
+        translate="no"
+        aria-label="WONDER"
+        className={`notranslate ${textSizes[size]} font-display ${
           hideWordmarkOnMobile ? 'hidden sm:inline-flex' : 'inline-flex'
         } items-center font-bold tracking-[0.2em] text-ink uppercase leading-none`}
       >
-        <span>WOND</span>
+        <span aria-hidden="true">WOND</span>
         <svg
           viewBox="0 0 11 11"
           fill="none"
@@ -94,7 +99,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           <rect x="0.5" y="4.65" width="7.8" height="1.75" fill="currentColor" />
           <rect x="0.5" y="8.7" width="9.5" height="1.75" fill="currentColor" />
         </svg>
-        <span className="tracking-normal">R</span>
+        <span aria-hidden="true" className="tracking-normal">R</span>
       </span>
     </span>
   );
