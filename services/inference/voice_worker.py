@@ -231,8 +231,8 @@ def _probe_output_metadata(
             "ffprobe",
             "-v",
             "error",
-            "-show_entries",
-            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,duration:stream_tags=rotate:side_data_list",
+            "-show_format",
+            "-show_streams",
             "-of",
             "json",
             str(media_path),
@@ -1022,7 +1022,7 @@ class VoiceEngine:
 
 @app.function(
     image=vc_image,
-    gpu="T4",
+    gpu="L4",
     volumes={WEIGHTS_DIR: weights_vol},
     secrets=[modal.Secret.from_name("wonder-r2-secrets")],
     scaledown_window=120,
@@ -1032,8 +1032,6 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
     """
     Zero-shot Diffusion Transformer voice conversion (Seed-VC) with automatic F0 pitch-register alignment.
     """
-    import soundfile as sf
-
     job_id = job["jobId"]
     user_id = job["userId"]
     data = job.get("payload", {})
@@ -1047,6 +1045,7 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
     mode = "unknown"
 
     try:
+        import soundfile as sf
         if not _is_valid_owned_r2_key(source_key, user_id):
             raise VoiceValidationError(
                 "Missing or invalid source audio key for voice conversion. Please re-upload your source clip and retry.",
@@ -1106,8 +1105,14 @@ def run_seed_vc(job: dict[str, Any]) -> dict[str, Any]:
                         code="UNREADABLE_REFERENCE_AUDIO",
                     )
             else:
-                preset_key = VoiceEngine().ensure_preset_reference_r2.remote(target_voice_id)
-                _download_r2_key(preset_key, target_wav)
+                preset_key = f"presets/voices/{target_voice_id}.wav"
+                try:
+                    _download_r2_key(preset_key, target_wav)
+                    if not target_wav.exists() or target_wav.stat().st_size <= 256:
+                        raise RuntimeError("Cached preset reference empty")
+                except Exception:
+                    preset_key = VoiceEngine().ensure_preset_reference_r2.remote(target_voice_id)
+                    _download_r2_key(preset_key, target_wav)
 
             _notify_webhook(
                 webhook_url,
