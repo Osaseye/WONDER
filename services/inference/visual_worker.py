@@ -772,6 +772,15 @@ class VisualEngine:
                     final_w = max(2, (raw_w // 2) * 2)
                     final_h = max(2, (raw_h // 2) * 2)
 
+                pts_filter = ""
+                if _vid_dur > 0.5 and raw_dur > 0.5 and abs(raw_dur - _vid_dur) / _vid_dur > 0.08:
+                    pts_scale = _vid_dur / raw_dur
+                    pts_filter = f"setpts=PTS*{pts_scale:.6f},fps=24,"
+                    print(
+                        f"[WONDER VisualEngine] Job={job_id} normalizing Wan2.2 timing "
+                        f"raw_dur={raw_dur:.3f}s -> target_dur={_vid_dur:.3f}s (pts_scale={pts_scale:.4f})"
+                    )
+
                 subprocess.run(
                     [
                         "ffmpeg",
@@ -786,7 +795,7 @@ class VisualEngine:
                         "1:a:0?",
                         "-shortest",
                         "-vf",
-                        f"scale={final_w}:{final_h},format=yuv420p",
+                        f"{pts_filter}scale={final_w}:{final_h},format=yuv420p",
                         "-c:v",
                         "libx264",
                         "-preset",
