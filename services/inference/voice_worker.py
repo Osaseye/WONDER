@@ -65,6 +65,9 @@ vc_image = (
     .run_commands(
         f"git clone --depth 1 https://github.com/Plachtaa/seed-vc.git {SEED_VC_DIR}",
         f"pip install -r {SEED_VC_DIR}/requirements.txt",
+        # seed-vc/requirements.txt downgrades protobuf<4, which breaks Modal's runtime (google.protobuf.internal.builder)
+        "pip install --upgrade 'protobuf>=4.25.0,<6.0'",
+        "python -c 'from google.protobuf.internal import builder; print(\"PROTOBUF_OK\")'",
     )
     .env({"HF_HOME": f"{WEIGHTS_DIR}/hf"})
 )
