@@ -559,22 +559,25 @@ export async function jobRoutes(app: FastifyInstance) {
     const trimmedOutputR2Key =
       typeof parsed.data.outputR2Key === 'string' ? parsed.data.outputR2Key.trim() : undefined;
 
-    // Validate supplied outputR2Key against job owner BEFORE transitioning terminal state
-    if (trimmedOutputR2Key) {
-      if (trimmedOutputR2Key.includes('..') || trimmedOutputR2Key.includes('\\')) {
-        return reply.status(400).send({
-          error: 'Invalid output R2 key.',
-          code: 'INVALID_ASSET_KEY',
-        });
-      }
-      const { data: preJob } = await supabase
+    if (trimmedOutputR2Key && (trimmedOutputR2Key.includes('..') || trimmedOutputR2Key.includes('\\'))) {
+      return reply.status(400).send({
+        error: 'Invalid output R2 key.',
+        code: 'INVALID_ASSET_KEY',
+      });
+    }
+
+    // Load preJob before transitioning terminal state so ownership checks and output asset registration happen atomically with status='completed'
+    let preJob: Record<string, unknown> | null = null;
+    if (trimmedOutputR2Key || parsed.data.status === 'completed') {
+      const { data } = await supabase
         .from('jobs')
-        .select('id, user_id, status, output_asset_id, input_payload')
+        .select('id, user_id, project_id, status, type, token_cost, output_asset_id, output_url, input_payload')
         .eq('id', id)
         .maybeSingle();
+      preJob = (data as Record<string, unknown> | null) ?? null;
 
       if (preJob) {
-        if (!isValidOwnedR2Key(trimmedOutputR2Key, String(preJob.user_id))) {
+        if (trimmedOutputR2Key && !isValidOwnedR2Key(trimmedOutputR2Key, String(preJob.user_id))) {
           return reply.status(403).send({
             error: 'Output asset key does not belong to the job owner.',
             code: 'FORBIDDEN_ASSET_KEY',
@@ -582,7 +585,7 @@ export async function jobRoutes(app: FastifyInstance) {
         }
         const preStatus = String(preJob.status ?? '');
         if (preStatus !== 'queued' && preStatus !== 'processing') {
-          const existingOut = extractStoredJobOutput(preJob as Record<string, unknown>);
+          const existingOut = extractStoredJobOutput(preJob);
           return {
             acknowledged: true,
             jobId: id,
@@ -596,6 +599,51 @@ export async function jobRoutes(app: FastifyInstance) {
       }
     }
 
+    let resolvedOutputAssetId: string | null =
+      parsed.data.outputAssetId ??
+      (preJob?.output_asset_id ? String(preJob.output_asset_id) : null);
+    let resolvedOutputR2Key: string | null = trimmedOutputR2Key ?? null;
+    const resolvedOutputMetadata: OutputMetadataPayload | null = parsed.data.outputMetadata ?? null;
+    let atomicNextPayload: Record<string, unknown> | undefined;
+
+    if (parsed.data.status === 'completed' && preJob) {
+      const prePayloadObj =
+        preJob.input_payload && typeof preJob.input_payload === 'object'
+          ? (preJob.input_payload as Record<string, unknown>)
+          : {};
+      const preUserId = String(preJob.user_id);
+
+      if (!resolvedOutputR2Key) {
+        resolvedOutputR2Key =
+          extractOwnedR2KeyFromUrl(parsed.data.outputUrl, preUserId) ?? null;
+      }
+
+      if (resolvedOutputR2Key && isValidOwnedR2Key(resolvedOutputR2Key, preUserId)) {
+        const assetId = await ensureJobOutputAsset(supabase, {
+          jobId: id,
+          userId: preUserId,
+          projectId: (preJob.project_id as string | null | undefined) ?? null,
+          jobType: String(preJob.type ?? ''),
+          r2Key: resolvedOutputR2Key,
+          outputUrl: parsed.data.outputUrl,
+          inputPayload: prePayloadObj,
+          outputMetadata: resolvedOutputMetadata ?? undefined,
+        });
+        if (assetId) resolvedOutputAssetId = assetId;
+      }
+
+      if (resolvedOutputAssetId || resolvedOutputR2Key || resolvedOutputMetadata) {
+        atomicNextPayload = {
+          ...prePayloadObj,
+          _output: {
+            outputAssetId: resolvedOutputAssetId,
+            outputR2Key: resolvedOutputR2Key,
+            outputMetadata: resolvedOutputMetadata,
+          },
+        };
+      }
+    }
+
     // Guard terminal states: only transition queued/processing jobs so duplicate or late callbacks never overwrite completed/failed jobs
     const { data: jobRow, error } = await supabase
       .from('jobs')
@@ -605,7 +653,8 @@ export async function jobRoutes(app: FastifyInstance) {
           parsed.data.progressPercent ?? (parsed.data.status === 'completed' ? 100 : undefined),
         step_message: parsed.data.stepMessage,
         output_url: parsed.data.outputUrl,
-        output_asset_id: parsed.data.outputAssetId,
+        output_asset_id: resolvedOutputAssetId ?? parsed.data.outputAssetId,
+        ...(atomicNextPayload ? { input_payload: atomicNextPayload } : {}),
         error_message: parsed.data.errorMessage,
         updated_at: new Date().toISOString(),
       })
@@ -643,49 +692,6 @@ export async function jobRoutes(app: FastifyInstance) {
       jobRow.input_payload && typeof jobRow.input_payload === 'object'
         ? (jobRow.input_payload as Record<string, unknown>)
         : {};
-    let resolvedOutputAssetId: string | null =
-      parsed.data.outputAssetId ?? (jobRow.output_asset_id ? String(jobRow.output_asset_id) : null);
-    let resolvedOutputR2Key: string | null = trimmedOutputR2Key ?? null;
-    const resolvedOutputMetadata: OutputMetadataPayload | null = parsed.data.outputMetadata ?? null;
-
-    if (parsed.data.status === 'completed') {
-      if (resolvedOutputR2Key && isValidOwnedR2Key(resolvedOutputR2Key, jobRow.user_id)) {
-        const assetId = await ensureJobOutputAsset(supabase, {
-          jobId: id,
-          userId: jobRow.user_id,
-          projectId: (jobRow as { project_id?: string | null }).project_id ?? null,
-          jobType: jobRow.type,
-          r2Key: resolvedOutputR2Key,
-          outputUrl: parsed.data.outputUrl,
-          inputPayload: payloadObj,
-          outputMetadata: resolvedOutputMetadata ?? undefined,
-        });
-        if (assetId) resolvedOutputAssetId = assetId;
-      } else {
-        resolvedOutputR2Key =
-          extractOwnedR2KeyFromUrl(parsed.data.outputUrl, jobRow.user_id) ?? null;
-      }
-
-      if (resolvedOutputAssetId || resolvedOutputR2Key || resolvedOutputMetadata) {
-        const nextPayload = {
-          ...payloadObj,
-          _output: {
-            outputAssetId: resolvedOutputAssetId,
-            outputR2Key: resolvedOutputR2Key,
-            outputMetadata: resolvedOutputMetadata,
-          },
-        };
-        await supabase
-          .from('jobs')
-          .update({
-            ...(resolvedOutputAssetId ? { output_asset_id: resolvedOutputAssetId } : {}),
-            input_payload: nextPayload,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', id)
-          .eq('user_id', jobRow.user_id);
-      }
-    }
 
     // Persist acoustic pitch/clarity summary onto the cloned voice profile on completion,
     // or remove newly created orphaned voice rows if cloning failed before completion.
